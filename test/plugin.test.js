@@ -278,8 +278,6 @@ test("Critic decisions require structured fields and evidence to finish", () => 
 });
 
 test("Codex CLI 0.179 parses actual initial and resume invocations in help mode without provider calls", () => {
-  const oldCriticBase = process.env.ACTOR_CRITIC_CRITIC_BASE_URL;
-  process.env.ACTOR_CRITIC_CRITIC_BASE_URL = "http://127.0.0.1:41093/v1";
   const cases = [
     {
       state: baseState,
@@ -301,10 +299,6 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
     });
     assert.deepEqual(args.slice(0, 4), ["--sandbox", "read-only", "--cd", root]);
     assert.equal(args[args.indexOf("--config") + 1], 'approval_policy="never"');
-    assert.equal(
-      args[args.lastIndexOf("--config") + 1],
-      'model_providers.zai.base_url="http://127.0.0.1:41093/v1"',
-    );
     assert.ok(args.includes("--output-schema"));
     assert.ok(args.includes("--output-last-message"));
     assert.ok(args.includes("--json"));
@@ -315,8 +309,6 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
     });
     assert.match(output, entry.expected);
   }
-  if (oldCriticBase === undefined) delete process.env.ACTOR_CRITIC_CRITIC_BASE_URL;
-  else process.env.ACTOR_CRITIC_CRITIC_BASE_URL = oldCriticBase;
 });
 
 test("same-turn identical Stop events preserve/review follow-ups, resume state, and isolate user review", async (t) => {

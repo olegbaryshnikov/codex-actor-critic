@@ -317,8 +317,6 @@ function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
   // Codex 0.179.0 documents this CLI override; it disables interactive approval
   // prompts without changing the independently enforced read-only sandbox.
   globalArgs.push("--config", 'approval_policy="never"');
-  const criticBaseUrl = process.env.ACTOR_CRITIC_CRITIC_BASE_URL;
-  if (criticBaseUrl) globalArgs.push("--config", `model_providers.zai.base_url="${criticBaseUrl}"`);
   const commandArgs = state.criticThreadId
     ? ["exec", "resume", state.criticThreadId, prompt]
     : ["exec", prompt];
