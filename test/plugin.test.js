@@ -73,7 +73,7 @@ if (!args[schemaIndex + 1]?.endsWith("decision.schema.json")) fail("wrong output
 const out = args[outIndex + 1];
 if (!out) fail("missing output file");
 const decision = process.env.FAKE_DECISION;
-const response = decision === "invalid" ? "plain text is not a decision" : JSON.stringify({ decision, prompt: decision === "followup" ? "Run the missing regression test." : "", review: decision === "finish" ? "Inspected changed files and confirmed the regression test passes." : "PRIVATE: review notes for user only", summary: decision === "finish" ? "Implementation verified." : "" });
+const response = decision === "invalid" ? "plain text is not a decision" : JSON.stringify({ decision, prompt: decision === "followup" ? "Run the missing regression test." : "", review: decision === "finish" ? "Inspected changed files and confirmed the regression test passes." : "PRIVATE: review notes for user only", summary: decision === "finish" ? "Implementation verified." : "", clarificationsReviewed: process.env.FAKE_CLARIFICATIONS_REVIEWED !== "false" });
 writeFileSync(out, response);
 process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "critic-thread-1" }) + "\\n");
 `,
@@ -123,14 +123,31 @@ test("prompt substitution is single-pass and preserves inserted values verbatim"
 test("Critic decisions require structured fields and evidence to finish", () => {
   assert.throws(() => validateDecision("finished"));
   assert.throws(() =>
-    validateDecision({ decision: "finish", prompt: "", review: "", summary: "" }),
+    validateDecision({
+      decision: "finish",
+      prompt: "",
+      review: "",
+      summary: "",
+      clarificationsReviewed: true,
+    }),
   );
   assert.throws(() =>
-    validateDecision({ decision: "followup", prompt: " ", review: "", summary: "" }),
+    validateDecision({
+      decision: "followup",
+      prompt: " ",
+      review: "",
+      summary: "",
+      clarificationsReviewed: true,
+    }),
   );
   assert.equal(
-    validateDecision({ decision: "finish", prompt: "", review: "evidence", summary: "done" })
-      .decision,
+    validateDecision({
+      decision: "finish",
+      prompt: "",
+      review: "evidence",
+      summary: "done",
+      clarificationsReviewed: true,
+    }).decision,
     "finish",
   );
 });
@@ -375,6 +392,13 @@ test("a new explicit invocation resets finished and unverified tasks instead of 
   );
   state = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(state.status, "unverified");
+  invoke("prompt", { ...secondTask, prompt: "$actor-critic limit 20" }, common);
+  state = JSON.parse(await readFile(statePath, "utf8"));
+  assert.equal(
+    state.status,
+    "unverified",
+    "a non-limit verification failure must not be reactivated by changing the limit",
+  );
   const thirdTask = { ...firstTask, prompt: "$actor-critic Third task after failure" };
   invoke("prompt", thirdTask, common);
   state = JSON.parse(await readFile(statePath, "utf8"));
@@ -423,6 +447,28 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
     ),
   );
   assert.equal(configured.decision, "block");
+  for (const locale of ["en", "ru", "zh-CN", "es", "pt", "fr", "de", "ja", "ko", "ar", "hi"]) {
+    const result = JSON.parse(
+      invoke(
+        "prompt",
+        {
+          session_id: "controls",
+          prompt: `$actor-critic critic-language ${locale}`,
+          cwd: workspace,
+        },
+        common,
+      ),
+    );
+    assert.match(result.reason, /critic-language updated/);
+  }
+  const invalidLocale = JSON.parse(
+    invoke(
+      "prompt",
+      { session_id: "controls", prompt: "$actor-critic actor-language zh", cwd: workspace },
+      common,
+    ),
+  );
+  assert.match(invalidLocale.reason, /Language must be one of/);
   const task = {
     session_id: "controls",
     cwd: workspace,
@@ -439,7 +485,7 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
       "prompt",
       {
         ...task,
-        prompt: "$actor-critic critic-prompt Custom task={{task}} notes={{clarifications}}",
+        prompt: "$actor-critic critic-prompt Custom task={{task}}",
       },
       common,
     ),
@@ -474,19 +520,126 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
     invoke("prompt", { ...task, prompt: "$actor-critic status" }, common),
     /Actor-Critic: on/,
   );
-  const state = JSON.parse(await readFile(join(profile, "actor-critic", "controls.json"), "utf8"));
+  const statePath = join(profile, "actor-critic", "controls.json");
+  let state = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(state.decisions, 1);
   assert.deepEqual(state.clarifications, []);
-  const limited = JSON.parse(
-    invoke(
-      "stop",
-      { ...task, last_assistant_message: "more" },
-      { ...common, FAKE_DECISION: "followup", FAKE_EXPECT_RESUME: "true" },
-    ),
-  );
+  const queuedAfterReview = "PRIVATE clarification while limit is exhausted";
+  invoke("prompt", { ...task, prompt: `$actor-critic clarify ${queuedAfterReview}` }, common);
+  const limited = JSON.parse(invoke("stop", { ...task, last_assistant_message: "more" }, common));
   assert.equal(limited.decision, "block");
   assert.match(limited.reason, /reached its 1-decision limit/);
-  assert.equal((await readFile(calls, "utf8")).trim().split("\n").length, 1);
+  const exhausted = JSON.parse(await readFile(statePath, "utf8"));
+  assert.equal(exhausted.status, "unverified");
+  assert.equal(exhausted.task, task.prompt);
+  assert.equal(exhausted.criticThreadId, "critic-thread-1");
+  assert.equal(exhausted.pendingFollowupPrompt, "Run the missing regression test.");
+  assert.deepEqual(exhausted.clarifications, [queuedAfterReview]);
+
+  const raised = JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic limit 2" }, common));
+  assert.equal(raised.decision, "block");
+  state = JSON.parse(await readFile(statePath, "utf8"));
+  assert.equal(state.status, "active");
+  assert.equal(state.task, exhausted.task);
+  assert.equal(state.criticThreadId, exhausted.criticThreadId);
+  assert.equal(state.pendingFollowupPrompt, exhausted.pendingFollowupPrompt);
+  assert.deepEqual(state.clarifications, exhausted.clarifications);
+  const resumed = JSON.parse(
+    invoke(
+      "stop",
+      { ...task, last_assistant_message: "verified" },
+      { ...common, FAKE_EXPECT_RESUME: "true", FAKE_DECISION: "finish" },
+    ),
+  );
+  assert.match(resumed.systemMessage, /Actor-Critic verified completion/);
+  const invocations = (await readFile(join(directory, "calls.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(invocations.length, 2);
+  const resumedPrompt = invocations[1].args[invocations[1].args.indexOf("exec") + 3];
+  assert.ok(resumedPrompt.includes(queuedAfterReview));
+  assert.ok(resumedPrompt.includes("User clarifications (Critic-only"));
+  assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).clarifications, []);
+});
+
+test("unacknowledged private clarifications remain queued and prevent completion", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-unseen-clarification-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_EXPECT_RESUME: "false",
+    FAKE_DECISION: "finish",
+  };
+  const task = {
+    session_id: "unseen",
+    cwd: workspace,
+    turn_id: "t1",
+    prompt: "$actor-critic verify clarification",
+  };
+  invoke("prompt", task, common);
+  const privateText = "do not drop this private direction";
+  invoke("prompt", { ...task, prompt: `$actor-critic clarify ${privateText}` }, common);
+  const rejected = JSON.parse(
+    invoke(
+      "stop",
+      { ...task, last_assistant_message: "done" },
+      { ...common, FAKE_CLARIFICATIONS_REVIEWED: "false" },
+    ),
+  );
+  assert.equal(rejected.decision, "block");
+  assert.doesNotMatch(JSON.stringify(rejected), /do not drop this private direction/);
+  assert.doesNotMatch(JSON.stringify(rejected), /verified completion/);
+  let state = JSON.parse(await readFile(join(profile, "actor-critic", "unseen.json"), "utf8"));
+  assert.equal(state.status, "active");
+  assert.equal(state.decisions, 0);
+  assert.deepEqual(state.clarifications, [privateText]);
+  const accepted = JSON.parse(
+    invoke(
+      "stop",
+      { ...task, last_assistant_message: "done" },
+      { ...common, FAKE_EXPECT_RESUME: "true", FAKE_CLARIFICATIONS_REVIEWED: "true" },
+    ),
+  );
+  assert.match(accepted.systemMessage, /verified completion/);
+  state = JSON.parse(await readFile(join(profile, "actor-critic", "unseen.json"), "utf8"));
+  assert.equal(state.status, "finished");
+  assert.deepEqual(state.clarifications, []);
+});
+
+test("off and reset recover malformed stale state locks from dead owners", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-stale-lock-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const common = { CODEX_HOME: profile };
+  const task = { session_id: "stale-lock", cwd: root, prompt: "$actor-critic lock recovery" };
+  invoke("prompt", task, common);
+  const lockPath = join(profile, "actor-critic", "stale-lock.state.lock");
+  await writeFile(lockPath, "99999999\\n", "utf8");
+  const off = JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic off" }, common));
+  assert.match(off.reason, /cancelled/);
+  let state = JSON.parse(await readFile(join(profile, "actor-critic", "stale-lock.json"), "utf8"));
+  assert.equal(state.status, "off");
+  assert.equal(state.generation, 2);
+  await assert.rejects(readFile(lockPath, "utf8"));
+  invoke("prompt", { ...task, prompt: "$actor-critic limit 20" }, common);
+  state = JSON.parse(await readFile(join(profile, "actor-critic", "stale-lock.json"), "utf8"));
+  assert.equal(state.status, "off", "raising a limit must not reactivate an off task");
+
+  invoke("prompt", { ...task, prompt: "$actor-critic on" }, common);
+  invoke("prompt", task, common);
+  await writeFile(lockPath, "99999999\\n", "utf8");
+  const reset = JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic reset" }, common));
+  assert.match(reset.reason, /reset/);
+  state = JSON.parse(await readFile(join(profile, "actor-critic", "stale-lock.json"), "utf8"));
+  assert.equal(state.status, "off");
+  assert.equal(state.generation, 4);
 });
 
 test("off during an outstanding Critic run prevents its late continuation", async (t) => {

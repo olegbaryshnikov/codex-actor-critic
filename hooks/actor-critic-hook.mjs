@@ -27,12 +27,12 @@ const DEFAULT_CONFIG = {
   criticPrompt: "",
   actorPrompt: "",
 };
-const LOCALES = new Set(["en", "ru", "zh", "es", "pt", "fr"]);
+const LOCALES = new Set(["en", "ru", "zh-CN", "es", "pt", "fr", "de", "ja", "ko", "ar", "hi"]);
 /** @typedef {{enabled: boolean, maxIterations: number, criticModel: string, actorLanguage: string, criticLanguage: string, followupFraming: string, clarificationRouting: string, checkpoint: boolean, criticPrompt: string, actorPrompt: string}} Config */
 
 /** @typedef {{decision?: "block", reason?: string, systemMessage?: string}} HookResponse */
 /** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, clarifications?: string[], settings?: Record<string, unknown>}} SessionState */
-/** @typedef {{decision: "followup" | "finish", prompt: string, review: string, summary: string}} CriticDecision */
+/** @typedef {{decision: "followup" | "finish", prompt: string, review: string, summary: string, clarificationsReviewed: boolean}} CriticDecision */
 /** @typedef {{[key: string]: unknown, session_id?: unknown, prompt?: unknown, cwd?: unknown, turn_id?: unknown, last_assistant_message?: unknown}} HookInput */
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
@@ -133,7 +133,7 @@ async function acquireStateLock(sessionId) {
   while (Date.now() < deadline) {
     try {
       const handle = await open(path, "wx", 0o600);
-      await handle.writeFile(`${process.pid}\\n`);
+      await handle.writeFile(`${process.pid}\n`);
       await handle.close();
       return path;
     } catch (error) {
@@ -213,7 +213,20 @@ async function applyConfigToSession(sessionId, config) {
   const lock = await acquireStateLock(sessionId);
   try {
     const state = await loadState(sessionId);
-    if (state?.status === "active") await saveState({ ...state, settings: config });
+    if (state?.status === "active") {
+      await saveState({ ...state, settings: config });
+      return;
+    }
+    const wasLimitBlocked =
+      state?.status === "unverified" &&
+      state.lastHookResponse?.reason?.includes("reached its") &&
+      state.lastHookResponse.reason.includes("decision limit");
+    if (wasLimitBlocked && state) {
+      const limit = config.maxIterations;
+      if (limit === 0 || state.decisions < limit) {
+        await saveState({ ...state, status: "active", settings: config, lastHookResponse: null });
+      }
+    }
   } finally {
     await rm(lock, { force: true });
   }
@@ -227,18 +240,25 @@ function hookOutput(value) {
 /** @param {unknown} value @returns {CriticDecision} */
 function validateDecision(value) {
   if (!isRecord(value)) throw new Error("Critic returned no structured decision");
-  if (Object.keys(value).sort().join(",") !== "decision,prompt,review,summary")
+  if (
+    Object.keys(value).sort().join(",") !== "clarificationsReviewed,decision,prompt,review,summary"
+  )
     throw new Error("Critic decision has missing or unexpected fields");
-  const { decision, prompt, review, summary } = value;
+  const { decision, prompt, review, summary, clarificationsReviewed } = value;
   if (decision !== "followup" && decision !== "finish")
     throw new Error("Critic decision is not recognized");
-  if (typeof prompt !== "string" || typeof review !== "string" || typeof summary !== "string")
+  if (
+    typeof prompt !== "string" ||
+    typeof review !== "string" ||
+    typeof summary !== "string" ||
+    typeof clarificationsReviewed !== "boolean"
+  )
     throw new Error("Critic decision fields must be strings");
   if (decision === "followup" && prompt.trim().length === 0)
     throw new Error("Critic follow-up prompt is blank");
   if (decision === "finish" && (review.trim().length === 0 || summary.trim().length === 0))
     throw new Error("Critic completion requires nonblank review evidence and summary");
-  return { decision, prompt, review, summary };
+  return { decision, prompt, review, summary, clarificationsReviewed };
 }
 
 /** @param {string} cwd @returns {string} */
@@ -276,12 +296,18 @@ function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
     typeof settings.criticPrompt === "string" && settings.criticPrompt
       ? settings.criticPrompt
       : builtIn;
-  const prompt = `${substitute(template, {
+  const clarificationText = (state.clarifications ?? []).join("\n\n");
+  const rendered = substitute(template, {
     task: state.task,
     actor_message: actorMessage ?? "(No assistant message was available.)",
     language,
-    clarifications: (state.clarifications ?? []).join("\n\n"),
-  })}\n\nKeep it clear, but simplify as possible.`;
+    clarifications: clarificationText,
+  });
+  const clarificationSection =
+    clarificationText && !template.includes("{{clarifications}}")
+      ? `\n\nUser clarifications (Critic-only; process all before deciding):\n${clarificationText}`
+      : "";
+  const prompt = `${rendered}${clarificationSection}\n\nProcess every supplied user clarification before deciding. Set clarificationsReviewed to true only after processing them; if any remain unprocessed, return false and do not finish. Keep it clear, but simplify as possible.`;
   const globalArgs = ["--sandbox", "read-only", "--cd", cwd];
   const model =
     typeof settings.criticModel === "string" && settings.criticModel
@@ -314,7 +340,9 @@ function runCritic(options) {
 /** @param {string} lockFile @returns {Promise<boolean>} */
 async function lockOwnerIsAlive(lockFile) {
   try {
-    const pid = Number((await readFile(lockFile, "utf8")).trim());
+    const owner = (await readFile(lockFile, "utf8")).match(/^\s*(\d+)/);
+    if (!owner) return true;
+    const pid = Number(owner[1]);
     if (!Number.isSafeInteger(pid) || pid <= 0) return true;
     try {
       process.kill(pid, 0);
@@ -556,6 +584,28 @@ async function onStop(input) {
       if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
         return;
       const decision = validateDecision(JSON.parse(await readFile(outputPath, "utf8")));
+      if ((state.clarifications ?? []).length && !decision.clarificationsReviewed) {
+        /** @type {HookResponse} */
+        const response = {
+          decision: "block",
+          reason:
+            "Critic did not confirm processing queued private clarifications. Continue without seeing them, then stop for another review.",
+        };
+        if (
+          await updateIfCurrent(
+            sessionId,
+            generation,
+            {
+              ...state,
+              criticThreadId: state.criticThreadId || parseThreadId(result.stdout || ""),
+              lastHookResponse: response,
+            },
+            (state.clarifications ?? []).length,
+          )
+        )
+          hookOutput(response);
+        return;
+      }
       const next = {
         ...state,
         criticThreadId: state.criticThreadId || parseThreadId(result.stdout || ""),

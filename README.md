@@ -38,11 +38,11 @@ Commands are exact control-only prompts and are consumed by `UserPromptSubmit` (
 - `$actor-critic status`, `on`, `off`, or `reset`
 - `$actor-critic limit N` (`0` means unlimited; default 10 decisions)
 - `$actor-critic model MODEL`
-- `$actor-critic actor-language en|ru|zh|es|pt|fr` and `critic-language ...`
+- `$actor-critic actor-language LOCALE` and `critic-language LOCALE` (supported: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`)
 - `$actor-critic framing user|critique`
 - `$actor-critic route critic|actor` selects where explicit `$actor-critic clarify TEXT` input goes; Critic is the privacy-preserving default. Actor-routed text is intentionally delivered to Actor.
 - `$actor-critic actor-prompt TEXT` or `critic-prompt TEXT`; use `@/trusted/path/file.txt` to load trusted UTF-8 prompt text
-- `$actor-critic clarify TEXT` queues a nonblank clarification privately for the Critic; the clarification queue is drained before its next decision and cleared only after a valid decision.
+- `$actor-critic clarify TEXT` queues a nonblank clarification privately for the Critic. The queue is appended to Critic input even when a custom template omits `{{clarifications}}`; the structured decision must set `clarificationsReviewed: true` before queued items are cleared or completion is accepted. Otherwise the private queue remains pending.
 
 Prompt templates support single-pass `{{task}}`, `{{actor_message}}`, `{{language}}`, and `{{clarifications}}` substitutions. Unknown placeholders become empty; inserted text is verbatim and is not expanded again. Settings persist under `$CODEX_HOME/actor-critic/config.json` with private file permissions. The original `$actor-critic <task>` prompt is retained verbatim. `off` and `reset` invalidate in-flight review generations so late results cannot continue an old or replaced task.
 

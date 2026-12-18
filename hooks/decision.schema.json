@@ -6,7 +6,8 @@
     "decision": { "type": "string", "enum": ["followup", "finish"] },
     "prompt": { "type": "string" },
     "review": { "type": "string" },
-    "summary": { "type": "string" }
+    "summary": { "type": "string" },
+    "clarificationsReviewed": { "type": "boolean" }
   },
-  "required": ["decision", "prompt", "review", "summary"]
+  "required": ["decision", "prompt", "review", "summary", "clarificationsReviewed"]
 }
