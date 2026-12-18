@@ -8,7 +8,11 @@ import { URL, fileURLToPath } from "node:url";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
-import { buildCriticArgs, substitute, validateDecision } from "../hooks/actor-critic-hook.mjs";
+import {
+  buildCriticInvocation,
+  substitute,
+  validateDecision,
+} from "../hooks/actor-critic-hook.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const manifest = JSON.parse(await readFile(join(root, "plugin.json"), "utf8"));
@@ -52,11 +56,12 @@ async function createScriptedCodex(directory) {
   await writeFile(
     fake,
     `#!/usr/bin/env node
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
+const input = readFileSync(0, "utf8");
 if (process.env.ACTOR_CRITIC_CHILD !== "1") { process.stderr.write("child marker missing\\n"); process.exit(2); }
 if (process.env.FAKE_CALL_LOG) appendFileSync(process.env.FAKE_CALL_LOG, "call\\n");
-if (process.env.FAKE_INVOCATIONS) appendFileSync(process.env.FAKE_INVOCATIONS, JSON.stringify({ marker: process.env.ACTOR_CRITIC_CHILD, args }) + "\\n");
+if (process.env.FAKE_INVOCATIONS) appendFileSync(process.env.FAKE_INVOCATIONS, JSON.stringify({ marker: process.env.ACTOR_CRITIC_CHILD, args, input }) + "\\n");
 if (process.env.FAKE_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_DELAY_MS)));
 if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\\n");
 if (process.env.FAKE_EXIT_CODE) process.exit(Number(process.env.FAKE_EXIT_CODE));
@@ -70,7 +75,8 @@ if (cwdIndex < 0 || args[cwdIndex + 1] !== process.env.FAKE_EXPECT_CWD) fail("wo
 if (execIndex < 4) fail("Codex exec subcommand missing");
 const isResume = args[execIndex + 1] === "resume";
 if (String(isResume) !== process.env.FAKE_EXPECT_RESUME) fail("unexpected exec/resume position");
-if (isResume && (args[execIndex + 2] !== "critic-thread-1" || !args[execIndex + 3])) fail("resume requires thread id then prompt");
+if (isResume && args[execIndex + 2] !== "critic-thread-1") fail("resume requires thread id");
+if (args[execIndex + (isResume ? 3 : 1)] !== "-" || !input) fail("prompt must arrive via stdin");
 const schemaIndex = args.indexOf("--output-schema");
 const outIndex = args.indexOf("--output-last-message");
 if (!args.includes("--json") || schemaIndex < 0 || outIndex < 0) fail("missing structured output flags");
@@ -291,7 +297,7 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
     },
   ];
   for (const entry of cases) {
-    const args = buildCriticArgs({
+    const { args, input } = buildCriticInvocation({
       state: entry.state,
       actorMessage: "Parser-only Actor result",
       cwd: root,
@@ -302,6 +308,9 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
     assert.ok(args.includes("--output-schema"));
     assert.ok(args.includes("--output-last-message"));
     assert.ok(args.includes("--json"));
+    assert.ok(args.includes("-"));
+    assert.ok(input.includes(entry.state.task));
+    assert.ok(!args.some((arg) => arg.includes(entry.state.task)));
     const output = execFileSync(codexCli, [...args, "--help"], {
       cwd: root,
       encoding: "utf8",
@@ -357,8 +366,7 @@ test("same-turn identical Stop events preserve/review follow-ups, resume state, 
   assert.equal(state.decisions, 1);
   const initialCall = JSON.parse((await readFile(invocationLog, "utf8")).trim().split("\n")[0]);
   assert.equal(initialCall.marker, "1");
-  const execIndex = initialCall.args.indexOf("exec");
-  const criticPrompt = initialCall.args[execIndex + 1];
+  const criticPrompt = initialCall.input;
   assert.ok(
     criticPrompt.includes(prompt),
     "Critic prompt retains the original invocation verbatim",
@@ -637,7 +645,7 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
   );
   assert.equal(response.decision, "block");
   const call = JSON.parse((await readFile(calls, "utf8")).trim());
-  const prompt = call.args[call.args.indexOf("exec") + 1];
+  const prompt = call.input;
   assert.ok(prompt.includes(secret));
   assert.ok(prompt.includes("Custom task=$actor-critic Build a thing"));
   assert.ok(call.args.includes("critic-model-test"));
@@ -683,7 +691,7 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.equal(invocations.length, 2);
-  const resumedPrompt = invocations[1].args[invocations[1].args.indexOf("exec") + 3];
+  const resumedPrompt = invocations[1].input;
   assert.ok(resumedPrompt.includes(queuedAfterReview));
   assert.ok(resumedPrompt.includes("User clarifications (Critic-only"));
   assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).clarifications, []);

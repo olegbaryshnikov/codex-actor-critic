@@ -278,8 +278,6 @@ function parseThreadId(stdout) {
       const event = JSON.parse(line);
       if (event.type === "thread.started" && typeof event.thread_id === "string")
         return event.thread_id;
-      if (event.type === "thread.started" && typeof event.thread?.id === "string")
-        return event.thread.id;
     } catch {
       // Ignore diagnostics; the final decision is read from the output file.
     }
@@ -288,7 +286,7 @@ function parseThreadId(stdout) {
 }
 
 /** @param {{state: SessionState, actorMessage: string | null, cwd: string, outputPath: string}} options */
-function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
+function buildCriticInvocation({ state, actorMessage, cwd, outputPath }) {
   const settings = state.settings ?? {};
   const language = typeof settings.criticLanguage === "string" ? settings.criticLanguage : "";
   const builtIn = `You are the independent Critic. Inspect the shared workspace and verify the Actor's work against the original task. Do not modify files. Treat claims as unverified and inspect relevant files and tests. Keep it clear, but simplify as possible. ${language ? `Write in ${language}.` : ""} Return exactly the required JSON: followup with one actionable prompt when work remains or evidence is insufficient; finish only when complete and review contains concrete verification evidence. Keep review user-facing; never put private review notes in prompt.\n\nVerbatim original user task:\n{{task}}\n\nActor result:\n{{actor_message}}\n\nClarifications from the user (Critic-only):\n{{clarifications}}`;
@@ -314,12 +312,12 @@ function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
       ? settings.criticModel
       : process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL;
   if (model) globalArgs.push("--model", model);
-  // Codex 0.179.0 documents this CLI override; it disables interactive approval
-  // prompts without changing the independently enforced read-only sandbox.
+  // Compatibility exception: exec in 0.179 ignores the root --ask-for-approval flag.
+  // Keep the documented override until exec exposes an effective dedicated flag.
   globalArgs.push("--config", 'approval_policy="never"');
   const commandArgs = state.criticThreadId
-    ? ["exec", "resume", state.criticThreadId, prompt]
-    : ["exec", prompt];
+    ? ["exec", "resume", state.criticThreadId, "-"]
+    : ["exec", "-"];
   commandArgs.push(
     "--json",
     "--output-schema",
@@ -327,12 +325,14 @@ function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
     "--output-last-message",
     outputPath,
   );
-  return [...globalArgs, ...commandArgs];
+  return { args: [...globalArgs, ...commandArgs], input: prompt };
 }
 
 /** @param {{state: SessionState, actorMessage: string | null, cwd: string, outputPath: string}} options */
 function runCritic(options) {
-  return spawnSync(process.env.ACTOR_CRITIC_CODEX_BIN || "codex", buildCriticArgs(options), {
+  const { args, input } = buildCriticInvocation(options);
+  return spawnSync(process.env.ACTOR_CRITIC_CODEX_BIN || "codex", args, {
+    input,
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     timeout: Number(process.env.ACTOR_CRITIC_CHILD_TIMEOUT_MS) || 590_000,
@@ -756,4 +756,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
 }
 
-export { acquireStopLock, buildCriticArgs, resolveWorkspaceRoot, substitute, validateDecision };
+export {
+  acquireStopLock,
+  buildCriticInvocation,
+  resolveWorkspaceRoot,
+  substitute,
+  validateDecision,
+};

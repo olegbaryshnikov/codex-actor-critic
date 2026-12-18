@@ -1,8 +1,8 @@
 # Actor-Critic for Codex
 
-**Codex shouldn't grade its own homework.**
+**Implementation and independent review in Codex.**
 
-Let Codex build. Give a separate Critic the files, the tests, and the next move.
+One Codex session builds; a separate, persistent Critic session reviews the same workspace.
 
 Actor-Critic adds an automatic **build → review → refine** loop to Codex CLI. The Actor codes in your normal thread. A persistent Critic inspects the same workspace, runs checks, and either sends back an actionable follow-up or accepts the result. No copying feedback between chats. No new agent framework to learn.
 
@@ -90,6 +90,14 @@ Inserted values stay verbatim and are not expanded again. Unknown placeholders b
 Trusted native hooks capture the task and review each Actor stop. The Critic runs through `codex exec`, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. A review decision is not a guarantee of correctness.
 
 The Critic uses **read-only sandboxing** and noninteractive approval policy. Checks that need filesystem writes may not run. Hooks themselves are trusted local commands that can run outside the sandbox: review their source before approval and keep credentials out of project files.
+
+### CLI compatibility
+
+The runtime uses the public `codex exec` / `codex exec resume` commands, documented JSONL `thread.started.thread_id`, and `--output-schema` / `--output-last-message`. Review prompts travel over **stdin**, not process arguments, avoiding command-line size limits and exposing less task text in process listings. There is no terminal scraping, private transcript parsing, or runtime app-server dependency.
+
+One compatibility exception remains in **0.179.0**: `--config 'approval_policy="never"'`. Although `--config` is marked deprecated in CLI help, it is still documented for arbitrary settings. The root `--ask-for-approval never` flag is accepted before `exec` but does **not** apply to its approval policy in this version. Replacing it would silently change behavior. A named config profile is not equivalent either: project configuration has higher precedence. The plugin keeps this narrow override rather than changing user configuration or weakening Critic permissions.
+
+A provider-free regression runs the **actual CLI** against a scripted loopback Responses endpoint. It checks initial execution and resume, persistent history, a 140 KB verbatim task over stdin, rejection of filesystem writes, and rejection of permission escalation—even when base configuration requests full access and human approvals. This tests CLI behavior, not model judgment. The app-server is used only by the separate installed-hook discovery test.
 
 ### Current boundaries
 
