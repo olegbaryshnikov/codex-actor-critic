@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync, spawn } from "node:child_process";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import process from "node:process";
@@ -156,8 +156,42 @@ function appServerClient(child) {
 }
 
 test("Codex 0.179 loads UserPromptSubmit and Stop from the installed portable root manifest", async (t) => {
-  const directory = await mkdtemp("/home/user/codex-native-plugin-hooks-");
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await mkdtemp(join(homedir(), ".codex-native-plugin-hooks-"));
+  let server;
+  t.after(async () => {
+    if (server && server.exitCode === null) {
+      const exited = new Promise((resolvePromise) => {
+        const timer = setTimeout(() => resolvePromise(false), 5_000);
+        server.once("exit", () => {
+          clearTimeout(timer);
+          resolvePromise(true);
+        });
+      });
+      if (process.platform !== "win32") {
+        try {
+          process.kill(-server.pid, "SIGTERM");
+        } catch {
+          server.kill("SIGTERM");
+        }
+      } else {
+        server.kill("SIGTERM");
+      }
+      if (!(await exited)) {
+        if (process.platform !== "win32") {
+          try {
+            process.kill(-server.pid, "SIGKILL");
+          } catch {
+            server.kill("SIGKILL");
+          }
+        } else {
+          server.kill("SIGKILL");
+        }
+        if (server.exitCode === null && server.signalCode === null)
+          await new Promise((resolvePromise) => server.once("exit", resolvePromise));
+      }
+    }
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const home = join(directory, "codex-home");
   const source = join(directory, "clean-source");
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -176,16 +210,11 @@ test("Codex 0.179 loads UserPromptSubmit and Stop from the installed portable ro
   execFileSync(codexCli, ["plugin", "marketplace", "add", source], { cwd: root, env });
   execFileSync(codexCli, ["plugin", "add", "actor-critic@codex-actor-critic"], { cwd: root, env });
 
-  const server = spawn(codexCli, ["app-server", "--stdio"], {
+  server = spawn(codexCli, ["app-server", "--stdio"], {
     cwd: root,
     env,
     stdio: ["pipe", "pipe", "pipe"],
-  });
-  t.after(async () => {
-    if (server.exitCode === null) {
-      server.kill("SIGTERM");
-      await new Promise((resolvePromise) => server.once("exit", resolvePromise));
-    }
+    detached: process.platform !== "win32",
   });
   const rpc = appServerClient(server);
   const initialized = await rpc(1, "initialize", {
