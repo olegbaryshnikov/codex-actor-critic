@@ -536,7 +536,7 @@ test("a new explicit invocation resets finished and unverified tasks instead of 
 
 test("docs keep unsupported parity items explicit and scripted checks labeled", () => {
   assert.match(skill, /do not silently fall back/);
-  assert.match(readme, /No provider or authentication was involved in those checks/);
+  assert.match(readme, /These checks make no model-provider calls/);
   assert.match(readme, /clarification queue/);
   assert.match(readme, /pre-review checkpoint/);
 });

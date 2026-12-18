@@ -1,58 +1,114 @@
-# Actor-Critic for Codex CLI
+# Actor-Critic for Codex
 
-A Codex plugin prototype that uses trusted lifecycle hooks to run a persistent Actor→Critic review loop. The Actor is the main Codex thread; a separate Critic thread reviews the shared workspace at each Stop event. The Critic returns a schema-constrained decision. A follow-up continues Actor work; a finish returns the Critic review and summary. A finish is a workflow decision, not a guarantee of correctness.
+**Codex shouldn't grade its own homework.**
 
-## Install and trust hooks
+Let Codex build. Give a separate Critic the files, the tests, and the next move.
 
-Requires Node.js 20+ and Codex CLI. From a clone of this repository:
+Actor-Critic adds an automatic **build → review → refine** loop to Codex CLI. The Actor codes in your normal thread. A persistent Critic inspects the same workspace, runs checks, and either sends back an actionable follow-up or accepts the result. No copying feedback between chats. No new agent framework to learn.
+
+## See it in action
+
+![Live Codex Actor-Critic demo: Actor builds a URL cleaner, fixes failing tests, and hands off to a separate Critic that reads the files, runs checks, and accepts completion](docs/demos/codex-actor-critic-live.gif)
+
+**URL cleaner + CLI → Actor fixes failing checks → Critic reads and tests → accepted finish.** Independently rerun: **7/7 tests pass**, plus CLI process and import checks.
+
+_Real Codex CLI and `gpt-6-luna` via Arena. Condensed live transcript in a Codex Desktop-inspired frame; captions are editorial, waits and long outputs are shortened. The Critic accepted this task without requesting a follow-up. [Recording details](docs/demos/README.md)._
+
+[Install](#install) · [Use it](#use-it) · [Controls](#controls) · [Configuration](#configuration) · [How it works](#how-it-works) · [Development](#development)
+
+## Install
+
+Requires **Node.js 20+** and Codex CLI with native plugin hooks. Tested with **Codex CLI 0.179.0**. Use your normal Codex model/provider configuration.
 
 ```sh
-npm ci
-codex plugin marketplace add /path/to/codex-actor-critic
-codex plugin list --available --json
+codex plugin marketplace add olegbaryshnikov/codex-actor-critic --ref feat/codex-actor-critic-review
 codex plugin add actor-critic@codex-actor-critic
-codex plugin list --json
 ```
 
-Start a new Codex session. Open `/hooks`, review the Actor-Critic `userPromptSubmit` and `stop` hooks, and explicitly trust them. Begin a task with `$actor-critic`. Confirm both hooks are trusted before relying on automatic review; the skill alone does not activate the loop. Review the hook source before trusting it.
+Start a new Codex session in your project. Open **`/hooks`**, review the Actor-Critic **UserPromptSubmit** and **Stop** hooks, and trust them. Both must be trusted for automatic review. After a plugin update, approve changed hooks again.
 
-The tested native flow used Codex CLI 0.179.0, local marketplace discovery/installation, and explicit hook review/trust. To isolate a test installation, use a new `CODEX_HOME` outside the repository for the marketplace/install commands and when launching Codex. Do not overwrite an existing profile.
+This preview installs from the PR branch; after merging, use `--ref main`. While the repository is private, Git must have access. No `npm install` or build step is needed. For a local checkout, replace the marketplace source with its absolute path.
 
-The Actor uses the current Codex thread's normal permissions. The Critic runs with Codex's enforced `--sandbox read-only` mode, which is not an individual tool allowlist. Read-only mode can prevent checks that require writes.
+## Use it
+
+Start a task with `$actor-critic`:
+
+```text
+$actor-critic Add a URL cleaner CLI. Remove tracking parameters, preserve
+other query parameters and fragments, and cover the behavior with tests.
+```
+
+1. **Actor builds** in your current Codex thread.
+2. **Critic reviews** in a separate persistent thread with read-only access to the workspace.
+3. **Follow-up or finish:** actionable feedback returns to Actor automatically; an accepted finish shows the review to you.
+
+Add a clarification without interrupting the Actor's context:
+
+```text
+$actor-critic clarify Keep duplicate query parameters in their original order.
+```
+
+Clarifications go only to the Critic by default. Private review notes are shown to you, not included in the Actor's continuation. Use `$actor-critic status` to inspect the task, or `$actor-critic off` to stop the review workflow.
 
 ## Controls
 
-Control-only prompts are consumed by `UserPromptSubmit`; they do not start a task:
+Send each command as its own prompt. Control-only prompts are handled before they reach Actor.
 
-- `$actor-critic status`, `on`, `off`, or `reset`
-- `$actor-critic limit N` (`0` is unlimited; default 10 Critic subprocess attempts per task)
-- `$actor-critic model MODEL`
-- `$actor-critic actor-language LOCALE` and `$actor-critic critic-language LOCALE` (`en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`)
-- `$actor-critic framing user|critique`
-- `$actor-critic route critic|actor` sets where `$actor-critic clarify TEXT` goes; Critic is the default
-- `$actor-critic actor-prompt TEXT` and `$actor-critic critic-prompt TEXT` (or `@/trusted/path/file.txt`)
-- `$actor-critic clarify TEXT` adds a nonblank item to the private clarification queue for Critic review; pending items are not cleared until the structured decision acknowledges them
+| Command                                | Purpose                                                            |
+| -------------------------------------- | ------------------------------------------------------------------ |
+| `$actor-critic status`                 | Show task status, decisions, review attempts, and limit            |
+| `$actor-critic on` / `off` / `reset`   | Enable new tasks, disable review, or reset the current task        |
+| `$actor-critic limit N`                | Set the review-attempt budget; default **10**, `0` means unlimited |
+| `$actor-critic clarify TEXT`           | Queue a private clarification for the next Critic review           |
+| `$actor-critic route critic\|actor`    | Choose the destination of explicit clarifications                  |
+| `$actor-critic model MODEL`            | Choose the Critic model; Actor keeps its session model             |
+| `$actor-critic actor-language LOCALE`  | Set the Actor language                                             |
+| `$actor-critic critic-language LOCALE` | Set the Critic language independently                              |
+| `$actor-critic framing user\|critique` | Choose the follow-up label                                         |
+| `$actor-critic actor-prompt TEXT`      | Customize Actor instructions; `@/trusted/file.txt` loads a file    |
+| `$actor-critic critic-prompt TEXT`     | Customize Critic instructions; `@/trusted/file.txt` loads a file   |
 
-The pre-review checkpoint is unavailable because command hooks expose no supported portable question API for interaction. Individual Critic tool allowlists are not available in the tested CLI. The project uses schema-constrained JSON decisions at the hook boundary rather than native `submit_followup` and `finish_task` tools.
+Locales: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`.
 
-## Verification
+Every Critic subprocess launch consumes a review attempt, including a review that does not acknowledge queued clarifications. Raising an exhausted limit resumes the same task; it does not reactivate an off/cancelled task. Off/reset invalidate in-flight generations so late results cannot continue a cancelled task.
 
-The PR's scripted native-host integration verifies Actor/Critic attribution, follow-up/resume behavior, structured decisions, and hook orchestration with a fake Codex executable. No provider or authentication was involved in those checks (the scripted checks above); they do not establish live follow-up behavior.
+## Configuration
 
-One bounded live run with `gpt-6-luna` on Codex CLI 0.179.0 completed at plugin SHA `388b9431dd50c99a8ac020bfd1d98b9ece8e17d6`: Actor implemented the task, the Critic returned one structured `finish`, and the final state was `finished`. The Critic made no follow-up. There were 9 successful upstream requests (6 Actor, 3 Critic). The Actor reported running the requested test once; the Critic inspected the implementation and test definitions but did not run checks. A separate post-run test run passed 3/3 tests. Follow-up/resume is verified by scripted native-host integration, not this live run. Billed cost is unknown.
+Controls persist settings in `~/.codex/actor-critic/config.json`, or under `$CODEX_HOME/actor-critic/` when using a custom profile. Task state and the Actor–Critic thread association live there too. State files use owner-only permissions.
 
-Live cancellation and Codex desktop behavior remain unverified. The supported checkpoint and per-tool allowlist limitations above remain. A structured finish records a review decision; it does not guarantee correctness.
+By default, the Critic uses Codex's configured model. `$actor-critic model MODEL` selects another; `CODEX_ACTOR_CRITIC_CRITIC_MODEL` supplies an environment default when no model is configured in the plugin.
+
+Prompt templates use dependency-free, **single-pass** `{{placeholder}}` substitution:
+
+- Actor: `{{task}}`, `{{language}}`.
+- Critic: `{{task}}`, `{{actor_message}}`, `{{language}}`, `{{clarifications}}`.
+
+Inserted values stay verbatim and are not expanded again. Unknown placeholders become empty. Prompt files are trusted UTF-8 input. Items in the private clarification queue are delivered even if a custom Critic template omits their placeholder; they are retained until the structured decision acknowledges them.
+
+## How it works
+
+Trusted native hooks capture the task and review each Actor stop. The Critic runs through `codex exec`, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. A review decision is not a guarantee of correctness.
+
+The Critic uses **read-only sandboxing** and noninteractive approval policy. Checks that need filesystem writes may not run. Hooks themselves are trusted local commands that can run outside the sandbox: review their source before approval and keep credentials out of project files.
+
+### Current boundaries
+
+- **Codex CLI is the target.** Desktop behavior and live cancellation have not been verified.
+- There is no interactive pre-review checkpoint or per-tool Critic allowlist in the tested integration.
+- Decisions use constrained JSON at the hook boundary, not native tools named `submit_followup` / `finish_task`.
+- The GIF shows live inspection, test execution, and accepted finish. Follow-up/resume and cancellation guards also have scripted regression coverage; this live run did not exercise them.
 
 ## Development
 
-The project has no runtime npm dependencies. Run the normal checks with Node.js 20+:
+Clone the repository, then install development dependencies and enable the local checks:
 
 ```sh
 npm ci
+git config core.hooksPath .githooks
 npm test
 npm run lint
 npm run typecheck
 npm run format:check
 ```
 
-To enable repository Git checks in this clone without changing global Git configuration, use `git config core.hooksPath .githooks`.
+The suite includes scripted lifecycle tests, actual Codex CLI argument parsing, and native hook discovery from an installed plugin. These checks make no model-provider calls. The plugin has **no runtime npm dependencies**.
