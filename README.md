@@ -1,10 +1,10 @@
 # Actor-Critic for Codex
 
-**Implementation and independent review in Codex.**
+**Codex builds. A separate Critic checks the work.**
 
-One Codex session builds; a separate, persistent Critic session reviews the same workspace.
+Actor-Critic gives your Codex coding session a persistent, read-only reviewer. The Critic inspects files and checks against your original request, sends actionable feedback to the Actor when work remains, and reports its review before accepting completion.
 
-Actor-Critic adds an automatic **build → review → refine** loop to Codex CLI. The Actor codes in your normal thread. A persistent Critic inspects the same workspace, runs checks, and either sends back an actionable follow-up or accepts the result. No copying feedback between chats. No new agent framework to learn.
+**Build → review → refine**, without copying feedback between chats.
 
 ## See it in action
 
@@ -87,17 +87,19 @@ Inserted values stay verbatim and are not expanded again. Unknown placeholders b
 
 ## How it works
 
-Trusted native hooks capture the task and review each Actor stop. The Critic runs through `codex exec`, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. A review decision is not a guarantee of correctness.
+Trusted native hooks capture the task and review each Actor stop. The Critic runs in a separate `codex app-server` process over stdio, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. A review decision is not a guarantee of correctness.
 
 The Critic uses **read-only sandboxing** and noninteractive approval policy. Checks that need filesystem writes may not run. Hooks themselves are trusted local commands that can run outside the sandbox: review their source before approval and keep credentials out of project files.
 
-### CLI compatibility
+### Integration and compatibility
 
-The runtime uses the public `codex exec` / `codex exec resume` commands, documented JSONL `thread.started.thread_id`, and `--output-schema` / `--output-last-message`. Review prompts travel over **stdin**, not process arguments, avoiding command-line size limits and exposing less task text in process listings. There is no terminal scraping, private transcript parsing, or runtime app-server dependency.
+The Critic uses the public App Server methods `thread/start`, `thread/resume`, and `turn/start`, with **`experimentalApi: false`**. Read-only/no-network sandboxing and `approvalPolicy: "never"` are explicit request fields; the returned thread permissions are checked before starting a review. Prompts travel over stdio, decisions use `outputSchema`, and thread ids come from API responses. Unexpected requests for approval or user input fail closed. Off/reset interrupt an active review and invalidate late results; timeouts also interrupt and clean up the child process.
 
-One compatibility exception remains in **0.179.0**: `--config 'approval_policy="never"'`. Although `--config` is marked deprecated in CLI help, it is still documented for arbitrary settings. The root `--ask-for-approval never` flag is accepted before `exec` but does **not** apply to its approval policy in this version. Replacing it would silently change behavior. A named config profile is not equivalent either: project configuration has higher precedence. The plugin keeps this narrow override rather than changing user configuration or weakening Critic permissions.
+There are **no generic `--config` overrides, generated user profiles, copied Codex homes, private transcript parsing, or temporary decision files** in the review transport. Existing Critic threads created by `codex exec` can be resumed through the new adapter. The plugin uses only the root portable `plugin.json` manifest and native command hooks; no legacy compatibility manifest or `plugin_hooks` flag is needed. Your Codex configuration and authentication remain in their normal location.
 
-A provider-free regression runs the **actual CLI** against a scripted loopback Responses endpoint. It checks initial execution and resume, persistent history, a 140 KB verbatim task over stdin, rejection of filesystem writes, and rejection of permission escalation—even when base configuration requests full access and human approvals. This tests CLI behavior, not model judgment. The app-server is used only by the separate installed-hook discovery test.
+Tested with **Codex CLI 0.179.0**. Its help still labels the App Server command experimental; the documented stable API surface is selected by disabling experimental capabilities. This is not a promise of compatibility with every future Codex release. See the [App Server protocol](https://developers.openai.com/codex/app-server) and [plugin packaging](https://developers.openai.com/plugins/build/plugins).
+
+Provider-free regressions exercise the **actual Codex process** against scripted loopback Responses endpoints: initial review, process-restart resume, migration from an exec thread, a 140 KB verbatim task, write/escalation rejection over permissive user/project configuration, and cancellation/timeout of a pending turn. Separate scripted protocol tests cover invalid output, errors, interactive requests, and incomplete turns. These tests verify integration behavior, not model judgment. The unchanged GIF records the earlier exec transport, not a new live App Server run.
 
 ### Current boundaries
 
@@ -119,4 +121,4 @@ npm run typecheck
 npm run format:check
 ```
 
-The suite includes scripted lifecycle tests, actual Codex CLI argument parsing, and native hook discovery from an installed plugin. These checks make no model-provider calls. The plugin has **no runtime npm dependencies**.
+The suite includes scripted lifecycle tests, actual Codex App Server integration, and native hook discovery from an installed plugin. These checks make no model-provider calls. The plugin has **no runtime npm dependencies**.

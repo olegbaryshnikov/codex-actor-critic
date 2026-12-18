@@ -8,15 +8,10 @@ import { URL, fileURLToPath } from "node:url";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  buildCriticInvocation,
-  substitute,
-  validateDecision,
-} from "../hooks/actor-critic-hook.mjs";
+import { buildCriticPrompt, substitute, validateDecision } from "../hooks/actor-critic-hook.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const manifest = JSON.parse(await readFile(join(root, "plugin.json"), "utf8"));
-const compat = JSON.parse(await readFile(join(root, ".codex-plugin/plugin.json"), "utf8"));
 const hooks = JSON.parse(await readFile(join(root, "hooks/hooks.json"), "utf8"));
 const skill = await readFile(join(root, "skills/actor-critic/SKILL.md"), "utf8");
 const readme = await readFile(join(root, "README.md"), "utf8");
@@ -53,43 +48,7 @@ function invokeAsync(action, input, env) {
 
 async function createScriptedCodex(directory) {
   const fake = join(directory, "codex-scripted.mjs");
-  await writeFile(
-    fake,
-    `#!/usr/bin/env node
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-const input = readFileSync(0, "utf8");
-if (process.env.ACTOR_CRITIC_CHILD !== "1") { process.stderr.write("child marker missing\\n"); process.exit(2); }
-if (process.env.FAKE_CALL_LOG) appendFileSync(process.env.FAKE_CALL_LOG, "call\\n");
-if (process.env.FAKE_INVOCATIONS) appendFileSync(process.env.FAKE_INVOCATIONS, JSON.stringify({ marker: process.env.ACTOR_CRITIC_CHILD, args, input }) + "\\n");
-if (process.env.FAKE_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_DELAY_MS)));
-if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\\n");
-if (process.env.FAKE_EXIT_CODE) process.exit(Number(process.env.FAKE_EXIT_CODE));
-const fail = (message) => { process.stderr.write(message + "\\n"); process.exit(2); };
-const execIndex = args.indexOf("exec");
-if (args[0] !== "--sandbox" || args[1] !== "read-only") fail("sandbox must be global and read-only");
-const configIndex = args.indexOf("--config");
-if (configIndex < 0 || args[configIndex + 1] !== 'approval_policy="never"') fail("noninteractive approval policy missing");
-const cwdIndex = args.indexOf("--cd");
-if (cwdIndex < 0 || args[cwdIndex + 1] !== process.env.FAKE_EXPECT_CWD) fail("workspace must be passed globally");
-if (execIndex < 4) fail("Codex exec subcommand missing");
-const isResume = args[execIndex + 1] === "resume";
-if (String(isResume) !== process.env.FAKE_EXPECT_RESUME) fail("unexpected exec/resume position");
-if (isResume && args[execIndex + 2] !== "critic-thread-1") fail("resume requires thread id");
-if (args[execIndex + (isResume ? 3 : 1)] !== "-" || !input) fail("prompt must arrive via stdin");
-const schemaIndex = args.indexOf("--output-schema");
-const outIndex = args.indexOf("--output-last-message");
-if (!args.includes("--json") || schemaIndex < 0 || outIndex < 0) fail("missing structured output flags");
-if (!args[schemaIndex + 1]?.endsWith("decision.schema.json")) fail("wrong output schema");
-const out = args[outIndex + 1];
-if (!out) fail("missing output file");
-const decision = process.env.FAKE_DECISION;
-const response = decision === "invalid" ? "plain text is not a decision" : JSON.stringify({ decision, prompt: decision === "followup" ? "Run the missing regression test." : "", review: decision === "finish" ? "Inspected changed files and confirmed the regression test passes." : "PRIVATE: review notes for user only", summary: decision === "finish" ? "Implementation verified." : "", clarificationsReviewed: process.env.FAKE_CLARIFICATIONS_REVIEWED !== "false" });
-writeFileSync(out, response);
-process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "critic-thread-1" }) + "\\n");
-`,
-    "utf8",
-  );
+  await copyFile(join(root, "fixtures/codex-scripted.mjs"), fake);
   await chmod(fake, 0o700);
   return fake;
 }
@@ -115,14 +74,14 @@ const baseState = {
   status: "active",
 };
 
-test("Codex-selected portable manifest declares the same native hook file as the legacy fallback", () => {
+test("portable manifest declares native hooks without a compatibility fallback", async () => {
   assert.equal(manifest.name, "actor-critic");
   assert.equal(manifest.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
   assert.equal(manifest.extensions["com.openai"].hooks, "./hooks/hooks.json");
-  assert.equal(compat.hooks, manifest.extensions["com.openai"].hooks);
   assert.ok(hooks.hooks.UserPromptSubmit);
   assert.ok(hooks.hooks.Stop);
   assert.equal(hooks.hooks.SessionEnd, undefined);
+  await assert.rejects(readFile(join(root, ".codex-plugin/plugin.json")), { code: "ENOENT" });
 });
 
 function appServerClient(child) {
@@ -220,7 +179,7 @@ test("Codex 0.179 loads UserPromptSubmit and Stop from the installed portable ro
   execFileSync(codexCli, ["plugin", "marketplace", "add", source], { cwd: root, env });
   execFileSync(codexCli, ["plugin", "add", "actor-critic@codex-actor-critic"], { cwd: root, env });
 
-  server = spawn(codexCli, ["app-server", "--stdio"], {
+  server = spawn(codexCli, ["app-server", "--listen", "stdio://"], {
     cwd: root,
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -283,41 +242,10 @@ test("Critic decisions require structured fields and evidence to finish", () => 
   );
 });
 
-test("Codex CLI 0.179 parses actual initial and resume invocations in help mode without provider calls", () => {
-  const cases = [
-    {
-      state: baseState,
-      outputPath: "/tmp/actor-critic-parser-initial.json",
-      expected: /Run Codex non-interactively/,
-    },
-    {
-      state: { ...baseState, criticThreadId: "critic-thread-1" },
-      outputPath: "/tmp/actor-critic-parser-resume.json",
-      expected: /Resume a previous session/,
-    },
-  ];
-  for (const entry of cases) {
-    const { args, input } = buildCriticInvocation({
-      state: entry.state,
-      actorMessage: "Parser-only Actor result",
-      cwd: root,
-      outputPath: entry.outputPath,
-    });
-    assert.deepEqual(args.slice(0, 4), ["--sandbox", "read-only", "--cd", root]);
-    assert.equal(args[args.indexOf("--config") + 1], 'approval_policy="never"');
-    assert.ok(args.includes("--output-schema"));
-    assert.ok(args.includes("--output-last-message"));
-    assert.ok(args.includes("--json"));
-    assert.ok(args.includes("-"));
-    assert.ok(input.includes(entry.state.task));
-    assert.ok(!args.some((arg) => arg.includes(entry.state.task)));
-    const output = execFileSync(codexCli, [...args, "--help"], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-    assert.match(output, entry.expected);
-  }
+test("Critic prompt preserves verbatim input without CLI arguments", () => {
+  const prompt = buildCriticPrompt({ state: baseState, actorMessage: "Actor result" });
+  assert.ok(prompt.includes(baseState.task));
+  assert.ok(prompt.includes("Actor result"));
 });
 
 test("same-turn identical Stop events preserve/review follow-ups, resume state, and isolate user review", async (t) => {
@@ -442,8 +370,8 @@ test("same-turn identical Stop events preserve/review follow-ups, resume state, 
     .map((line) => JSON.parse(line));
   assert.equal(calls.length, 3);
   assert.ok(calls.every((call) => call.marker === "1"));
-  assert.equal(calls[1].args[calls[1].args.indexOf("exec") + 1], "resume");
-  assert.equal(calls[2].args[calls[2].args.indexOf("exec") + 1], "resume");
+  assert.equal(calls[1].method, "thread/resume");
+  assert.equal(calls[2].method, "thread/resume");
 });
 
 test("simultaneous identical Stop handlers serialize and share one Critic result", async (t) => {
@@ -648,7 +576,7 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
   const prompt = call.input;
   assert.ok(prompt.includes(secret));
   assert.ok(prompt.includes("Custom task=$actor-critic Build a thing"));
-  assert.ok(call.args.includes("critic-model-test"));
+  assert.equal(call.params.model, "critic-model-test");
   assert.match(prompt, /Keep it clear, but simplify as possible/);
   assert.match(
     invoke("prompt", { ...task, prompt: "$actor-critic status" }, common),
@@ -826,7 +754,8 @@ test("off during an outstanding Critic run prevents its late continuation", asyn
     ACTOR_CRITIC_CODEX_BIN: codex,
     FAKE_EXPECT_CWD: workspace,
     FAKE_EXPECT_RESUME: "false",
-    FAKE_DELAY_MS: "350",
+    FAKE_DELAY_MS: "1000",
+    FAKE_RPC_LOG: join(directory, "rpc.jsonl"),
     FAKE_DECISION: "followup",
   };
   const task = {
@@ -837,7 +766,17 @@ test("off during an outstanding Critic run prevents its late continuation", asyn
   };
   invoke("prompt", task, common);
   const review = invokeAsync("stop", { ...task, last_assistant_message: "working" }, common);
-  await delay(100);
+  let started = false;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      started = (await readFile(common.FAKE_RPC_LOG, "utf8")).includes('"method":"turn/start"');
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    if (started) break;
+    await delay(20);
+  }
+  assert.equal(started, true);
   const off = JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic off" }, common));
   assert.equal(off.decision, "block");
   assert.match(off.reason, /cancelled/);
@@ -847,6 +786,11 @@ test("off during an outstanding Critic run prevents its late continuation", asyn
   );
   assert.equal(saved.status, "off");
   assert.equal(saved.pendingFollowupPrompt, null);
+  const messages = (await readFile(common.FAKE_RPC_LOG, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(messages.some((message) => message.method === "turn/interrupt"));
 });
 
 test("Critic child failure is actionable, privately diagnosed, and never marks completion verified", async (t) => {
@@ -915,6 +859,58 @@ test("Critic subprocess timeout is captured separately and leaves completion unv
   assert.equal(state.status, "unverified");
   const diagnostic = JSON.parse(await readFile(state.criticDiagnosticPath, "utf8"));
   assert.equal(diagnostic.timedOut, true);
-  assert.equal(diagnostic.exitCode, null);
-  assert.ok(diagnostic.signal);
+  assert.equal(diagnostic.errorCode, "ETIMEDOUT");
+});
+
+test("App Server protocol, permission, and incomplete-turn failures never verify completion", async (t) => {
+  for (const mode of [
+    "rpc-error",
+    "permissions",
+    "wrong-thread",
+    "approval",
+    "question",
+    "malformed",
+    "exit",
+    "empty",
+    "failed",
+    "commentary",
+  ]) {
+    await t.test(mode, async (t) => {
+      const directory = await mkdtemp(join(tmpdir(), "codex-ac-protocol-"));
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      const workspace = join(directory, "project");
+      await createGitWorkspace(workspace);
+      const profile = join(directory, "home");
+      const codex = await createScriptedCodex(directory);
+      const common = {
+        CODEX_HOME: profile,
+        ACTOR_CRITIC_CODEX_BIN: codex,
+        FAKE_EXPECT_CWD: workspace,
+        FAKE_EXPECT_RESUME: String(mode === "wrong-thread"),
+        FAKE_MODE: mode,
+        FAKE_DECISION: "finish",
+      };
+      const task = {
+        session_id: "protocol",
+        cwd: workspace,
+        prompt: "$actor-critic protocol test",
+      };
+      invoke("prompt", task, common);
+      const path = join(profile, "actor-critic/protocol.json");
+      if (mode === "wrong-thread") {
+        const state = JSON.parse(await readFile(path, "utf8"));
+        await writeFile(path, JSON.stringify({ ...state, criticThreadId: "critic-thread-1" }));
+      }
+      const response = JSON.parse(
+        invoke("stop", { ...task, last_assistant_message: "done" }, common),
+      );
+      assert.equal(response.decision, "block");
+      assert.match(response.reason, /unverified/);
+      assert.doesNotMatch(JSON.stringify(response), /PRIVATE rpc payload/);
+      const state = JSON.parse(await readFile(path, "utf8"));
+      assert.equal(state.status, "unverified");
+      assert.equal(state.decisions, 0);
+      assert.equal(state.reviewAttempts, 1);
+    });
+  }
 });

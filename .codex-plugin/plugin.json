@@ -1,6 +1,0 @@
-{
-  "name": "actor-critic",
-  "version": "0.2.0",
-  "description": "Actor implementation plus a persistent, separate Codex Critic review loop.",
-  "hooks": "./hooks/hooks.json"
-}

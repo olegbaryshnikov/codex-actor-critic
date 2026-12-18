@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import process from "node:process";
 import { TextDecoder } from "node:util";
+import { reviewWithCodex } from "./critic-client.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const STATE_DIR = join(
@@ -271,22 +272,8 @@ function resolveWorkspaceRoot(cwd) {
   return result.status === 0 && result.stdout.trim() ? resolve(result.stdout.trim()) : resolve(cwd);
 }
 
-/** @param {string} stdout @returns {string | null} */
-function parseThreadId(stdout) {
-  for (const line of stdout.split(/\r?\n/)) {
-    try {
-      const event = JSON.parse(line);
-      if (event.type === "thread.started" && typeof event.thread_id === "string")
-        return event.thread_id;
-    } catch {
-      // Ignore diagnostics; the final decision is read from the output file.
-    }
-  }
-  return null;
-}
-
-/** @param {{state: SessionState, actorMessage: string | null, cwd: string, outputPath: string}} options */
-function buildCriticInvocation({ state, actorMessage, cwd, outputPath }) {
+/** @param {{state: SessionState, actorMessage: string | null}} options */
+function buildCriticPrompt({ state, actorMessage }) {
   const settings = state.settings ?? {};
   const language = typeof settings.criticLanguage === "string" ? settings.criticLanguage : "";
   const builtIn = `You are the independent Critic. Inspect the shared workspace and verify the Actor's work against the original task. Do not modify files. Treat claims as unverified and inspect relevant files and tests. Keep it clear, but simplify as possible. ${language ? `Write in ${language}.` : ""} Return exactly the required JSON: followup with one actionable prompt when work remains or evidence is insufficient; finish only when complete and review contains concrete verification evidence. Keep review user-facing; never put private review notes in prompt.\n\nVerbatim original user task:\n{{task}}\n\nActor result:\n{{actor_message}}\n\nClarifications from the user (Critic-only):\n{{clarifications}}`;
@@ -306,37 +293,29 @@ function buildCriticInvocation({ state, actorMessage, cwd, outputPath }) {
       ? `\n\nUser clarifications (Critic-only; process all before deciding):\n${clarificationText}`
       : "";
   const prompt = `${rendered}${clarificationSection}\n\nProcess every supplied user clarification before deciding. Set clarificationsReviewed to true only after processing them; if any remain unprocessed, return false and do not finish. Keep it clear, but simplify as possible.`;
-  const globalArgs = ["--sandbox", "read-only", "--cd", cwd];
-  const model =
-    typeof settings.criticModel === "string" && settings.criticModel
-      ? settings.criticModel
-      : process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL;
-  if (model) globalArgs.push("--model", model);
-  // Compatibility exception: exec in 0.179 ignores the root --ask-for-approval flag.
-  // Keep the documented override until exec exposes an effective dedicated flag.
-  globalArgs.push("--config", 'approval_policy="never"');
-  const commandArgs = state.criticThreadId
-    ? ["exec", "resume", state.criticThreadId, "-"]
-    : ["exec", "-"];
-  commandArgs.push(
-    "--json",
-    "--output-schema",
-    DECISION_SCHEMA,
-    "--output-last-message",
-    outputPath,
-  );
-  return { args: [...globalArgs, ...commandArgs], input: prompt };
+  return prompt;
 }
 
-/** @param {{state: SessionState, actorMessage: string | null, cwd: string, outputPath: string}} options */
-function runCritic(options) {
-  const { args, input } = buildCriticInvocation(options);
-  return spawnSync(process.env.ACTOR_CRITIC_CODEX_BIN || "codex", args, {
-    input,
-    encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024,
-    timeout: Number(process.env.ACTOR_CRITIC_CHILD_TIMEOUT_MS) || 590_000,
-    env: { ...process.env, ACTOR_CRITIC_CHILD: "1" },
+/** @param {{state: SessionState, actorMessage: string | null, cwd: string}} options */
+async function runCritic({ state, actorMessage, cwd }) {
+  const model =
+    typeof state.settings?.criticModel === "string" && state.settings.criticModel
+      ? state.settings.criticModel
+      : process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL;
+  return reviewWithCodex({
+    cwd,
+    threadId: state.criticThreadId,
+    model,
+    prompt: buildCriticPrompt({ state, actorMessage }),
+    schema: JSON.parse(await readFile(DECISION_SCHEMA, "utf8")),
+    isCancelled: async () => {
+      const current = await loadState(state.sessionId);
+      return (
+        !current ||
+        current.status !== "active" ||
+        (current.generation ?? 0) !== (state.generation ?? 0)
+      );
+    },
   });
 }
 
@@ -631,25 +610,29 @@ async function onStop(input) {
     const cwd = resolveWorkspaceRoot(
       typeof input.cwd === "string" ? resolve(input.cwd) : state.cwd,
     );
-    const outputPath = join(STATE_DIR, "tmp", `${sessionId}-${process.pid}.json`);
-    await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
     let diagnosticPath = null;
     try {
-      const result = runCritic({ state, actorMessage, cwd, outputPath });
+      const result = await runCritic({ state, actorMessage, cwd });
       if (result.error || result.status !== 0) {
         const diagnostics = safeCriticDiagnostics(result);
         diagnosticPath = await saveCriticDiagnostics(sessionId, reviewAttempts + 1, diagnostics);
         const outcome = diagnostics.timedOut
           ? `Critic Codex timed out (signal ${diagnostics.signal ?? "none"})`
-          : diagnostics.exitCode !== null
+          : diagnostics.exitCode !== null && diagnostics.exitCode !== 0
             ? `Critic Codex exited with status ${diagnostics.exitCode}${diagnostics.signal ? ` (signal ${diagnostics.signal})` : ""}`
-            : `Critic Codex could not start (${diagnostics.errorCode ?? "unknown error"})`;
+            : `Critic App Server failed (${diagnostics.errorCode ?? "unknown error"})`;
         throw new Error(`${outcome}; sanitized diagnostics saved separately`);
       }
       const current = await loadState(sessionId);
       if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
         return;
-      const decision = validateDecision(JSON.parse(await readFile(outputPath, "utf8")));
+      let parsed;
+      try {
+        parsed = JSON.parse(result.text);
+      } catch {
+        throw new Error("Critic returned an invalid structured decision");
+      }
+      const decision = validateDecision(parsed);
       if ((state.clarifications ?? []).length && !decision.clarificationsReviewed) {
         /** @type {HookResponse} */
         const response = {
@@ -663,7 +646,7 @@ async function onStop(input) {
             generation,
             {
               ...state,
-              criticThreadId: state.criticThreadId || parseThreadId(result.stdout || ""),
+              criticThreadId: result.threadId,
               lastHookResponse: response,
             },
             (state.clarifications ?? []).length,
@@ -674,7 +657,7 @@ async function onStop(input) {
       }
       const next = {
         ...state,
-        criticThreadId: state.criticThreadId || parseThreadId(result.stdout || ""),
+        criticThreadId: result.threadId,
         decisions: state.decisions + 1,
         clarifications: [],
         lastReviewedTurnId: turnId,
@@ -703,7 +686,6 @@ async function onStop(input) {
       if (await updateIfCurrent(sessionId, generation, next, (state.clarifications ?? []).length))
         hookOutput(next.lastHookResponse);
     } catch (error) {
-      await rm(outputPath, { force: true });
       const current = await loadState(sessionId);
       if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
         return;
@@ -731,8 +713,6 @@ async function onStop(input) {
         )
       )
         hookOutput(response);
-    } finally {
-      await rm(outputPath, { force: true });
     }
   } finally {
     await rm(lockPath(sessionId), { force: true });
@@ -756,10 +736,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
 }
 
-export {
-  acquireStopLock,
-  buildCriticInvocation,
-  resolveWorkspaceRoot,
-  substitute,
-  validateDecision,
-};
+export { acquireStopLock, buildCriticPrompt, resolveWorkspaceRoot, substitute, validateDecision };
