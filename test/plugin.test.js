@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import process from "node:process";
+import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildCriticArgs, substitute, validateDecision } from "../hooks/actor-critic-hook.mjs";
 
@@ -104,12 +105,103 @@ const baseState = {
   status: "active",
 };
 
-test("portable plugin manifest and hook configuration retain durable state", () => {
+test("Codex-selected portable manifest declares the same native hook file as the legacy fallback", () => {
   assert.equal(manifest.name, "actor-critic");
-  assert.equal(compat.hooks, "./hooks/hooks.json");
+  assert.equal(manifest.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+  assert.equal(manifest.extensions["com.openai"].hooks, "./hooks/hooks.json");
+  assert.equal(compat.hooks, manifest.extensions["com.openai"].hooks);
   assert.ok(hooks.hooks.UserPromptSubmit);
   assert.ok(hooks.hooks.Stop);
   assert.equal(hooks.hooks.SessionEnd, undefined);
+});
+
+function appServerClient(child) {
+  let pending = "";
+  const received = [];
+  const waiters = new Map();
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    pending += chunk;
+    const lines = pending.split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      received.push(message);
+      const waiter = waiters.get(message.id);
+      if (waiter) {
+        waiters.delete(message.id);
+        clearTimeout(waiter.timer);
+        waiter.resolve(message);
+      }
+    }
+  });
+  return (id, method, params) =>
+    new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        waiters.delete(id);
+        rejectPromise(
+          new Error(
+            `Timed out waiting for app-server ${method}; received ${JSON.stringify(received.slice(-5))}`,
+          ),
+        );
+      }, 20_000);
+      waiters.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
+      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+    });
+}
+
+test("Codex 0.179 loads UserPromptSubmit and Stop from the installed portable root manifest", async (t) => {
+  const directory = await mkdtemp("/home/user/codex-native-plugin-hooks-");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const home = join(directory, "codex-home");
+  const source = join(directory, "clean-source");
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  await mkdir(source, { recursive: true });
+  await writeFile(join(home, "config.toml"), "[features]\nplugins = true\nhooks = true\n");
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "buffer" })
+    .toString("utf8")
+    .split("\0")
+    .filter(Boolean);
+  for (const relative of tracked) {
+    const destination = join(source, relative);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(join(root, relative), destination);
+  }
+  const env = { ...process.env, CODEX_HOME: home };
+  execFileSync(codexCli, ["plugin", "marketplace", "add", source], { cwd: root, env });
+  execFileSync(codexCli, ["plugin", "add", "actor-critic@codex-actor-critic"], { cwd: root, env });
+
+  const server = spawn(codexCli, ["app-server", "--stdio"], {
+    cwd: root,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  t.after(async () => {
+    if (server.exitCode === null) {
+      server.kill("SIGTERM");
+      await new Promise((resolvePromise) => server.once("exit", resolvePromise));
+    }
+  });
+  const rpc = appServerClient(server);
+  const initialized = await rpc(1, "initialize", {
+    clientInfo: { name: "plugin-hook-regression", title: "plugin-hook-regression", version: "1" },
+  });
+  assert.ok(initialized.result?.userAgent?.includes("0.179.0"));
+  server.stdin.write('{"method":"initialized","params":{}}\n');
+  const listed = await rpc(2, "hooks/list", { cwds: [root] });
+  const pluginHooks = listed.result?.data?.[0]?.hooks ?? [];
+  assert.deepEqual(pluginHooks.map((hook) => hook.eventName).sort(), ["stop", "userPromptSubmit"]);
+  assert.ok(
+    pluginHooks.every((hook) => hook.source === "plugin"),
+    JSON.stringify(pluginHooks),
+  );
+  assert.ok(pluginHooks.every((hook) => hook.trustStatus === "untrusted"));
+  assert.ok(pluginHooks.every((hook) => hook.sourcePath.includes("plugins/cache")));
 });
 
 test("prompt substitution is single-pass and preserves inserted values verbatim", () => {
