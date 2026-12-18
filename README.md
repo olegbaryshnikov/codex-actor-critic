@@ -12,7 +12,7 @@ Actor-Critic adds an automatic **build → review → refine** loop to Codex CLI
 
 **URL cleaner + CLI → Actor fixes failing checks → Critic reads and tests → accepted finish.** Independently rerun: **7/7 tests pass**, plus CLI process and import checks.
 
-_Real Codex CLI and `gpt-6-luna` via Arena. Condensed live transcript in a Codex Desktop-inspired frame; captions are editorial, waits and long outputs are shortened. The Critic accepted this task without requesting a follow-up. [Recording details](docs/demos/README.md)._
+_Real Codex CLI and `gpt-6-luna` via Arena. Condensed live transcript in a Codex CLI-inspired terminal frame; captions are editorial, waits and long outputs are shortened. The Critic accepted this task without requesting a follow-up. [Recording details](docs/demos/README.md)._
 
 [Install](#install) · [Use it](#use-it) · [Controls](#controls) · [Configuration](#configuration) · [How it works](#how-it-works) · [Development](#development)
 

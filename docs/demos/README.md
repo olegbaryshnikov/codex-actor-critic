@@ -1,6 +1,6 @@
 # Live demo
 
-`codex-actor-critic-live.gif` is a 31.2-second edit of a genuine 76-second Codex CLI run through Arena with `gpt-6-luna`. It is a condensed event-transcript replay with a Codex Desktop-inspired frame, not a capture of Codex Desktop. Captions, role markers, and the frame are editorial; displayed commands, tool outputs, and Critic decision values come from the recorded run. Long output is excerpted and waits are shortened. File-change paths are shown relative to the task workspace.
+`codex-actor-critic-live.gif` is a 31.2-second edit of a genuine 76-second Codex CLI run through Arena with `gpt-6-luna`. It is a condensed event-transcript replay with a dark Codex CLI-inspired terminal frame, not a native TUI screen capture. Captions, role markers, and the frame are editorial; displayed commands, tool outputs, and Critic decision values come from the recorded run. Long output is excerpted and waits are shortened. File-change paths are shown relative to the task workspace.
 
 The task was a dependency-free URL cleaner and CLI. Actor's initial checks failed; it revised the implementation and tests, then passed its suite. A separate Critic read both files, executed `node --test`, and checked the real CLI and module import before returning one structured `finish`. No Critic-requested follow-up occurred. A separate post-run execution passed all 7 tests, plus process-level CLI success/error and import-silence assertions.
 
