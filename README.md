@@ -8,9 +8,9 @@ Actor-Critic gives your Codex coding session a persistent, read-only reviewer. T
 
 ## See it in action
 
-![Live Codex Actor-Critic demo: Actor builds a URL cleaner, fixes failing tests, and hands off to a separate Critic that reads the files, runs checks, and accepts completion](docs/demos/codex-actor-critic-live.gif)
+![Live Codex Actor-Critic demo: Actor creates a URL cleaner and tests; a separate read-only Critic inspects the files and reruns the checks; the final CLI removes tracking parameters while keeping duplicates and fragments](docs/demos/codex-actor-critic-live.gif)
 
-**URL cleaner + CLI → Actor fixes failing checks → Critic reads and tests → accepted finish.** Independently rerun: **7/7 tests pass**, plus CLI process and import checks.
+**URL cleaner + CLI → Actor builds and tests → Critic independently checks → cleaned link.** Both sessions pass **5/5 unit tests + real CLI smoke checks**; the final shot shows the generated CLI in use.
 
 _Real Codex CLI and `gpt-6-luna` via Arena. Condensed live transcript in a Codex CLI-inspired terminal frame; captions are editorial, waits and long outputs are shortened. The Critic accepted this task without requesting a follow-up. [Recording details](docs/demos/README.md)._
 
@@ -87,7 +87,7 @@ Inserted values stay verbatim and are not expanded again. Unknown placeholders b
 
 ## How it works
 
-Trusted native hooks capture the task and review each Actor stop. The Critic runs in a separate `codex app-server` process over stdio, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. A review decision is not a guarantee of correctness.
+Trusted native hooks capture the task and review each Actor stop. The Critic runs in a separate `codex app-server` process over stdio, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. The Critic is instructed to verify every acceptance criterion and use an equivalent read-only check or request follow-up when a required check is blocked—not waive it or weaken the tests. A review decision is not a guarantee of correctness.
 
 The Critic uses **read-only sandboxing** and noninteractive approval policy. Checks that need filesystem writes may not run. Hooks themselves are trusted local commands that can run outside the sandbox: review their source before approval and keep credentials out of project files.
 
@@ -99,7 +99,7 @@ There are **no generic `--config` overrides, generated user profiles, copied Cod
 
 Tested with **Codex CLI 0.179.0**. Its help still labels the App Server command experimental; the documented stable API surface is selected by disabling experimental capabilities. This is not a promise of compatibility with every future Codex release. See the [App Server protocol](https://developers.openai.com/codex/app-server) and [plugin packaging](https://developers.openai.com/plugins/build/plugins).
 
-Provider-free regressions exercise the **actual Codex process** against scripted loopback Responses endpoints: initial review, process-restart resume, migration from an exec thread, a 140 KB verbatim task, write/escalation rejection over permissive user/project configuration, and cancellation/timeout of a pending turn. Separate scripted protocol tests cover invalid output, errors, interactive requests, and incomplete turns. These tests verify integration behavior, not model judgment. The unchanged GIF records the earlier exec transport, not a new live App Server run.
+Provider-free regressions exercise the **actual Codex process** against scripted loopback Responses endpoints: initial review, process-restart resume, migration from an exec thread, a 140 KB verbatim task, write/escalation rejection over permissive user/project configuration, and cancellation/timeout of a pending turn. Separate scripted protocol tests cover invalid output, errors, interactive requests, and incomplete turns. These tests verify integration behavior, not model judgment. The GIF records a real run of the App Server adapter with the stricter completion instructions; both sessions run the complete demo checks.
 
 ### Current boundaries
 
