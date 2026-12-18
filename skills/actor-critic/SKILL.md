@@ -9,7 +9,7 @@ Invoke explicitly by starting the user's task with `$actor-critic`. The UserProm
 
 The current Codex thread is the Actor's persistent history. Implement the request in the shared workspace. At the end of each Actor turn, a trusted Stop hook starts or resumes a separate, persistent Codex CLI Critic thread in read-only mode. The Critic inspects the actual workspace against the original user task and returns a JSON-schema-constrained decision.
 
-- `followup`: Codex continues the Actor turn with only the Critic's actionable prompt. The review field remains private to the Actor and is surfaced only to the user. Continue until review can verify completion.
+- `followup`: Codex continues the Actor turn with only the Critic's actionable prompt. The review field is withheld from the Actor continuation and surfaced separately to the user. Continue until review can verify completion.
 - `finish`: emitted only after the Critic returns a structured completion decision with nonblank review evidence and summary. The hook shares the review and summary with the user.
 - Hook, CLI, schema, or Critic failures produce an explicit unverified/incomplete result; they never count as completion.
 
