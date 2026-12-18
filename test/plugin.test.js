@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL, fileURLToPath } from "node:url";
@@ -26,13 +26,34 @@ function invoke(action, input, env) {
   });
 }
 
+function invokeAsync(action, input, env) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [hookScript, action], {
+      cwd: root,
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+    child.once("error", rejectPromise);
+    child.once("close", (code) =>
+      code === 0 ? resolvePromise(stdout) : rejectPromise(new Error(stderr || `exit ${code}`)),
+    );
+    child.stdin.end(JSON.stringify(input));
+  });
+}
+
 async function createScriptedCodex(directory) {
   const fake = join(directory, "codex-scripted.mjs");
   await writeFile(
     fake,
     `#!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
+if (process.env.FAKE_CALL_LOG) appendFileSync(process.env.FAKE_CALL_LOG, "call\\n");
+if (process.env.FAKE_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_DELAY_MS)));
 const fail = (message) => { process.stderr.write(message + "\\n"); process.exit(2); };
 const execIndex = args.indexOf("exec");
 if (args[0] !== "--sandbox" || args[1] !== "read-only") fail("sandbox must be global and read-only");
@@ -136,12 +157,14 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
   }
 });
 
-test("same-turn continuations re-review Actor changes, dedupe identical events, persist across resume, and isolate user review", async (t) => {
+test("same-turn identical Stop events preserve/review follow-ups, resume state, and isolate user review", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "codex-ac-scripted-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const profile = join(directory, "profile");
   const workspace = join(directory, "project");
+  const subdirectory = join(workspace, "packages", "app");
   await createGitWorkspace(workspace);
+  await mkdir(subdirectory, { recursive: true });
   const codex = await createScriptedCodex(directory);
   const common = {
     CODEX_HOME: profile,
@@ -149,7 +172,12 @@ test("same-turn continuations re-review Actor changes, dedupe identical events, 
     FAKE_EXPECT_CWD: workspace,
   };
   const prompt = "$actor-critic Implement the exact user task.";
-  const input = { session_id: "actor-thread-1", turn_id: "actor-turn-1", cwd: workspace, prompt };
+  const input = {
+    session_id: "actor-thread-1",
+    turn_id: "actor-turn-1",
+    cwd: subdirectory,
+    prompt,
+  };
   const activation = JSON.parse(invoke("prompt", input, common));
   assert.match(activation.hookSpecificOutput.additionalContext, /persistent Critic/);
   const statePath = join(profile, "actor-critic", "actor-thread-1.json");
@@ -172,41 +200,24 @@ test("same-turn continuations re-review Actor changes, dedupe identical events, 
   assert.equal(state.criticThreadId, "critic-thread-1");
   assert.equal(state.decisions, 1);
 
-  assert.equal(
-    invoke(
-      "stop",
-      { ...input, last_assistant_message: actorMessage },
-      { ...common, FAKE_DECISION: "followup", FAKE_EXPECT_RESUME: "true" },
-    ),
-    "",
-    "identical delivery for the same turn and workspace must not cause a duplicate Critic decision",
-  );
-  state = JSON.parse(await readFile(statePath, "utf8"));
-  assert.equal(state.decisions, 1);
-
-  await writeFile(join(workspace, "work.txt"), "Actor changed the implementation\n");
-  const second = JSON.parse(
+  const repeated = JSON.parse(
     invoke(
       "stop",
       { ...input, last_assistant_message: actorMessage },
       { ...common, FAKE_DECISION: "followup", FAKE_EXPECT_RESUME: "true" },
     ),
   );
-  assert.equal(second.decision, "block");
-  assert.match(second.reason, /Run the missing regression test/);
-  assert.doesNotMatch(second.reason, /PRIVATE/);
-  assert.match(second.systemMessage, /PRIVATE: review notes for user only/);
+  assert.equal(repeated.decision, "block");
+  assert.match(repeated.reason, /Run the missing regression test/);
+  assert.doesNotMatch(repeated.reason, /PRIVATE/);
+  assert.match(repeated.systemMessage, /PRIVATE: review notes for user only/);
   state = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(state.decisions, 2);
-  assert.equal(
-    state.lastReviewedTurnId,
-    "actor-turn-1",
-    "a changed workspace snapshot can be reviewed again in the same turn_id",
-  );
+  assert.equal(state.pendingFollowupPrompt, "Run the missing regression test.");
+  assert.equal(state.lastReviewedTurnId, "actor-turn-1");
 
   // No SessionEnd cleanup exists: the original session id still resumes the saved Critic thread.
   assert.equal(JSON.parse(await readFile(statePath, "utf8")).criticThreadId, "critic-thread-1");
-  await writeFile(join(workspace, "work.txt"), "Actor completed the regression test\n");
   const resumed = JSON.parse(
     invoke(
       "stop",
@@ -218,6 +229,46 @@ test("same-turn continuations re-review Actor changes, dedupe identical events, 
   state = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(state.status, "finished");
   assert.equal(state.decisions, 3);
+  assert.equal(state.pendingFollowupPrompt, null);
+});
+
+test("simultaneous identical Stop handlers serialize and share one Critic result", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-concurrent-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const logPath = join(directory, "critic-calls.log");
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_CALL_LOG: logPath,
+    FAKE_DELAY_MS: "250",
+    FAKE_DECISION: "followup",
+    FAKE_EXPECT_RESUME: "false",
+  };
+  const input = {
+    session_id: "concurrent-session",
+    turn_id: "same-turn",
+    cwd: workspace,
+    prompt: "$actor-critic Test concurrent stops",
+    last_assistant_message: "Same event payload",
+  };
+  invoke("prompt", input, common);
+  const outputs = await Promise.all([
+    invokeAsync("stop", input, common),
+    invokeAsync("stop", input, common),
+  ]);
+  assert.deepEqual(JSON.parse(outputs[0]), JSON.parse(outputs[1]));
+  assert.equal(JSON.parse(outputs[0]).decision, "block");
+  assert.equal((await readFile(logPath, "utf8")).trim().split("\n").length, 1);
+  const state = JSON.parse(
+    await readFile(join(profile, "actor-critic", "concurrent-session.json"), "utf8"),
+  );
+  assert.equal(state.decisions, 1);
+  assert.equal(state.pendingFollowupPrompt, "Run the missing regression test.");
 });
 
 test("a new explicit invocation resets finished and unverified tasks instead of reusing old state", async (t) => {
