@@ -248,6 +248,24 @@ test("Critic prompt preserves verbatim input without CLI arguments", () => {
   assert.ok(prompt.includes("Actor result"));
 });
 
+test("completion gate applies to default and custom Critic prompts", () => {
+  for (const criticPrompt of [undefined, "Custom review: {{task}}"]) {
+    const prompt = buildCriticPrompt({
+      state: { ...baseState, settings: { ...baseState.settings, criticPrompt } },
+      actorMessage: "Tests are blocked by the environment.",
+    });
+    assert.ok(
+      prompt.includes(
+        "Never finish while a required check is failed, skipped, blocked, or unverified",
+      ),
+    );
+    assert.ok(prompt.includes("try an equivalent read-only check covering the same behavior"));
+    assert.ok(prompt.includes("Otherwise return followup"));
+    assert.ok(prompt.includes("Do not weaken tests, remove coverage"));
+    assert.ok(prompt.includes("Inspect check output for nested failures"));
+  }
+});
+
 test("same-turn identical Stop events preserve/review follow-ups, resume state, and isolate user review", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "codex-ac-scripted-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

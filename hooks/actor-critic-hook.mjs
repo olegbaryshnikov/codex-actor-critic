@@ -292,7 +292,7 @@ function buildCriticPrompt({ state, actorMessage }) {
     clarificationText && !template.includes("{{clarifications}}")
       ? `\n\nUser clarifications (Critic-only; process all before deciding):\n${clarificationText}`
       : "";
-  const prompt = `${rendered}${clarificationSection}\n\nProcess every supplied user clarification before deciding. Set clarificationsReviewed to true only after processing them; if any remain unprocessed, return false and do not finish. Keep it clear, but simplify as possible.`;
+  const prompt = `${rendered}${clarificationSection}\n\nCompletion gate: independently verify every acceptance criterion before finish. Never finish while a required check is failed, skipped, blocked, or unverified; an environmental limitation is not passing evidence. If a check cannot run, try an equivalent read-only check covering the same behavior. Otherwise return followup with a concrete next step and explain the blocker in review. Do not weaken tests, remove coverage, or request broader permissions merely to get a passing result. Inspect check output for nested failures; a successful shell exit alone is not proof.\n\nProcess every supplied user clarification before deciding. Set clarificationsReviewed to true only after processing them; if any remain unprocessed, return false and do not finish. Keep it clear, but simplify as possible.`;
   return prompt;
 }
 
