@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import process from "node:process";
-import { buildCriticArgs, validateDecision } from "../hooks/actor-critic-hook.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { buildCriticArgs, substitute, validateDecision } from "../hooks/actor-critic-hook.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const manifest = JSON.parse(await readFile(join(root, "plugin.json"), "utf8"));
@@ -109,6 +110,14 @@ test("portable plugin manifest and hook configuration retain durable state", () 
   assert.ok(hooks.hooks.UserPromptSubmit);
   assert.ok(hooks.hooks.Stop);
   assert.equal(hooks.hooks.SessionEnd, undefined);
+});
+
+test("prompt substitution is single-pass and preserves inserted values verbatim", () => {
+  const task = "$actor-critic {{nested}}\\nsecond line";
+  assert.equal(
+    substitute("Task={{task}}; again={{task}}; unknown={{missing}}", { task }),
+    `Task=${task}; again=${task}; unknown=`,
+  );
 });
 
 test("Critic decisions require structured fields and evidence to finish", () => {
@@ -380,4 +389,137 @@ test("docs keep unsupported parity items explicit and scripted checks labeled", 
   assert.match(readme, /No provider or authentication was involved in those checks/);
   assert.match(readme, /clarification queue/);
   assert.match(readme, /pre-review checkpoint/);
+});
+
+test("text controls are consumed, private clarifications reach Critic, limits apply, and substitutions are single-pass", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-controls-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const calls = join(directory, "calls.jsonl");
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_INVOCATIONS: calls,
+    FAKE_EXPECT_RESUME: "false",
+  };
+  const control = JSON.parse(
+    invoke(
+      "prompt",
+      { session_id: "controls", prompt: "$actor-critic limit 1", cwd: workspace },
+      common,
+    ),
+  );
+  assert.equal(control.decision, "block");
+  assert.match(control.reason, /limit set to 1/);
+  const configured = JSON.parse(
+    invoke(
+      "prompt",
+      { session_id: "controls", prompt: "$actor-critic critic-language ru", cwd: workspace },
+      common,
+    ),
+  );
+  assert.equal(configured.decision, "block");
+  const task = {
+    session_id: "controls",
+    cwd: workspace,
+    turn_id: "t1",
+    prompt: "$actor-critic Build a thing",
+  };
+  const active = JSON.parse(invoke("prompt", task, common));
+  assert.equal(active.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+  JSON.parse(
+    invoke("prompt", { ...task, prompt: "$actor-critic model critic-model-test" }, common),
+  );
+  JSON.parse(
+    invoke(
+      "prompt",
+      {
+        ...task,
+        prompt: "$actor-critic critic-prompt Custom task={{task}} notes={{clarifications}}",
+      },
+      common,
+    ),
+  );
+  JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic route actor" }, common));
+  const actorRouted = JSON.parse(
+    invoke("prompt", { ...task, prompt: "$actor-critic clarify actor-directed detail" }, common),
+  );
+  assert.match(actorRouted.hookSpecificOutput.additionalContext, /actor-directed detail/);
+  JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic route critic" }, common));
+  const secret = "PRIVATE clarification token";
+  const clarification = JSON.parse(
+    invoke("prompt", { ...task, prompt: `$actor-critic clarify ${secret}` }, common),
+  );
+  assert.equal(clarification.decision, "block");
+  assert.doesNotMatch(JSON.stringify(clarification), /PRIVATE clarification token/);
+  const response = JSON.parse(
+    invoke(
+      "stop",
+      { ...task, last_assistant_message: "implemented" },
+      { ...common, FAKE_DECISION: "followup" },
+    ),
+  );
+  assert.equal(response.decision, "block");
+  const call = JSON.parse((await readFile(calls, "utf8")).trim());
+  const prompt = call.args[call.args.indexOf("exec") + 1];
+  assert.ok(prompt.includes(secret));
+  assert.ok(prompt.includes("Custom task=$actor-critic Build a thing"));
+  assert.ok(call.args.includes("critic-model-test"));
+  assert.match(prompt, /Keep it clear, but simplify as possible/);
+  assert.match(
+    invoke("prompt", { ...task, prompt: "$actor-critic status" }, common),
+    /Actor-Critic: on/,
+  );
+  const state = JSON.parse(await readFile(join(profile, "actor-critic", "controls.json"), "utf8"));
+  assert.equal(state.decisions, 1);
+  assert.deepEqual(state.clarifications, []);
+  const limited = JSON.parse(
+    invoke(
+      "stop",
+      { ...task, last_assistant_message: "more" },
+      { ...common, FAKE_DECISION: "followup", FAKE_EXPECT_RESUME: "true" },
+    ),
+  );
+  assert.equal(limited.decision, "block");
+  assert.match(limited.reason, /reached its 1-decision limit/);
+  assert.equal((await readFile(calls, "utf8")).trim().split("\n").length, 1);
+});
+
+test("off during an outstanding Critic run prevents its late continuation", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-cancel-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_EXPECT_RESUME: "false",
+    FAKE_DELAY_MS: "350",
+    FAKE_DECISION: "followup",
+  };
+  const task = {
+    session_id: "cancel-session",
+    cwd: workspace,
+    turn_id: "t1",
+    prompt: "$actor-critic cancellation",
+  };
+  invoke("prompt", task, common);
+  const review = invokeAsync("stop", { ...task, last_assistant_message: "working" }, common);
+  await delay(100);
+  const off = JSON.parse(invoke("prompt", { ...task, prompt: "$actor-critic off" }, common));
+  assert.equal(off.decision, "block");
+  assert.match(off.reason, /cancelled/);
+  assert.equal(await review, "");
+  const saved = JSON.parse(
+    await readFile(join(profile, "actor-critic", "cancel-session.json"), "utf8"),
+  );
+  assert.equal(saved.status, "off");
+  assert.equal(saved.pendingFollowupPrompt, null);
 });

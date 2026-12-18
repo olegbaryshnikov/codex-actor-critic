@@ -29,7 +29,24 @@ Start a **new session**, explicitly begin the task with `$actor-critic`, then re
 
 For a non-global smoke test, set `CODEX_HOME` to a new temporary directory outside the repository before the commands above. The same value should be set when launching Codex. Remove the temporary directory when finished. This isolates settings, plugin cache, and local state from the normal profile; never overwrite an existing `config.toml`.
 
-Optional Critic model override: set `CODEX_ACTOR_CRITIC_CRITIC_MODEL` to a model available in your account. If unset, the Critic inherits Codex's configured default model. The Critic uses read-only sandbox permissions; Actor behavior follows the current Codex thread's normal permission settings.
+The Critic always uses Codex's enforced `--sandbox read-only` mode for initial and resumed runs; this is the available permission restriction, not a per-tool allowlist. Actor behavior follows the current Codex thread's normal permission settings.
+
+## Controls and configuration
+
+Commands are exact control-only prompts and are consumed by `UserPromptSubmit` (blocked before the Actor sees them). Results appear as the hook's blocking reason; they do not start a coding task.
+
+- `$actor-critic status`, `on`, `off`, or `reset`
+- `$actor-critic limit N` (`0` means unlimited; default 10 decisions)
+- `$actor-critic model MODEL`
+- `$actor-critic actor-language en|ru|zh|es|pt|fr` and `critic-language ...`
+- `$actor-critic framing user|critique`
+- `$actor-critic route critic|actor` selects where explicit `$actor-critic clarify TEXT` input goes; Critic is the privacy-preserving default. Actor-routed text is intentionally delivered to Actor.
+- `$actor-critic actor-prompt TEXT` or `critic-prompt TEXT`; use `@/trusted/path/file.txt` to load trusted UTF-8 prompt text
+- `$actor-critic clarify TEXT` queues a nonblank clarification privately for the Critic; the clarification queue is drained before its next decision and cleared only after a valid decision.
+
+Prompt templates support single-pass `{{task}}`, `{{actor_message}}`, `{{language}}`, and `{{clarifications}}` substitutions. Unknown placeholders become empty; inserted text is verbatim and is not expanded again. Settings persist under `$CODEX_HOME/actor-critic/config.json` with private file permissions. The original `$actor-critic <task>` prompt is retained verbatim. `off` and `reset` invalidate in-flight review generations so late results cannot continue an old or replaced task.
+
+The pre-review checkpoint is disabled; the interactive checkpoint is not available. Codex 0.179.0 command hooks expose no supported portable interactive question API, so the plugin does not simulate one through the Actor. Individual Critic tool allowlists are also unavailable in the verified `codex exec` CLI; do not treat read-only sandbox as tool-level restriction. Read-only review can prevent checks that need filesystem writes.
 
 ## Current observed verification
 
@@ -37,7 +54,7 @@ Optional Critic model override: set `CODEX_ACTOR_CRITIC_CRITIC_MODEL` to a model
 - `codex --help`, `codex plugin --help`, `codex plugin marketplace --help`, `codex exec --help`, `codex exec resume --help`, and `codex features list` inspected. This release exposes plugin marketplace discovery/installation, `exec`/`exec resume`, JSONL events, structured output schemas, read-only sandbox mode, hooks, and multi-agent support.
 - In a temporary `CODEX_HOME`, Codex 0.179.0 discovered the local marketplace, listed Actor-Critic as available, installed it, and listed it as enabled. Inspection of the isolated plugin cache confirmed the manifest, hook scripts/schema, and skill were copied. The profile was removed afterward. This validates marketplace discovery and installation/loading into the cache, not hook execution. No provider or authentication was involved in those checks.
 - Tests invoke the real local Codex 0.179.0 parser with help-mode initial/resume commands and the actual read-only/workspace/output-schema arguments; this exits before any model request. Scripted fake-Codex tests validate arguments and child markers on initial/resume calls, prove the generated verbatim task cannot activate child state, and exercise repeated same-`turn_id` stops, repository-root resolution from a subdirectory, concurrent Stop serialization, resumable association, task reset, review delivery/isolation, and invalid-output handling.
-- Scripted checks are not live Codex agent behavior. `npm test`, `npm run lint`, `npm run typecheck`, and `npm run format:check` pass. CLI plugin discovery/installation and argument parsing are verified; actual hook trust/dispatch, desktop UI delivery of `systemMessage`, skill activation, and an authentic Actor/Critic turn have not been tested. No provider calls or demo were made. Provider/authentication checks remain deferred.
+- Scripted fake-Codex checks additionally cover consumed text controls, persistent settings, Critic-private clarification queueing, iteration limits, single-pass substitutions, and off during an outstanding review. They are not live Codex agent behavior. `npm test`, `npm run lint`, `npm run typecheck`, and `npm run format:check` are run for each implementation commit. CLI plugin discovery/installation and argument parsing are verified; actual hook trust/dispatch, desktop UI delivery of `systemMessage`, skill activation, and an authentic Actor/Critic turn have not been tested. No provider calls or demo were made. Provider/authentication checks remain deferred.
 - Codex documentation describes plugins in Codex desktop; this repo's desktop hook behavior has **not** been separately verified. Plugins are documented as unavailable in the IDE extension.
 
 ## Scope and remaining limitations
@@ -46,7 +63,7 @@ The actual version disproves the earlier blanket claim that Codex cannot support
 
 This remains a **reduced prototype, not full parity** with the pi/Claude Code implementations. The project does **not** register native tools named exactly `submit_followup({prompt, review?})` and `finish_task({summary?})`. Instead, the Stop hook consumes a JSON-schema-constrained Critic decision, validates it, serializes simultaneous handlers with a per-session lock, and enforces the finish/follow-up behavior at the lifecycle boundary. Sequential Stop events always receive a fresh Critic review, regardless of content equality. This native alternative remains contingent on Codex trusting and dispatching the plugin hooks.
 
-Not implemented in this pass: a localized interactive pre-review checkpoint (the documented command hooks do not expose a portable cross-platform prompt/confirm UI), a clarification queue that routes user clarifications only to Critic, customizable Actor/Critic prompt files and language controls, and the reference implementation's full controls/limits. Per-role tool configuration is limited to Critic read-only sandbox; Critic model can be overridden through the documented environment variable, while Actor uses Codex's normal session settings. These are not silently substituted. The Critic's own thread is persistent; the Actor history is Codex's normal main-thread history. No additional Actor transcript store is created. Desktop hook support remains untested.
+Still outstanding: native structured decision tools (`submit_followup` / `finish_task`) are not registered; the schema-constrained decision remains the reviewed hook-based alternative. The checkpoint and per-tool allowlist are unsupported as described above. The Critic's thread is persistent; Actor history remains Codex's main-thread history, with no additional Actor transcript store. Desktop hook support remains untested.
 
 ## Development
 

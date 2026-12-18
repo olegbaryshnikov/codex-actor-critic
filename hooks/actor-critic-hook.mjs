@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import process from "node:process";
+import { TextDecoder } from "node:util";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const STATE_DIR = join(
@@ -14,9 +15,23 @@ const STATE_DIR = join(
 const DECISION_SCHEMA = join(ROOT, "hooks", "decision.schema.json");
 const CONTEXT =
   "Actor-Critic mode is active. You are the Actor: implement the user's request in this thread, preserving it verbatim. A separate persistent Critic will review the workspace after your turn. Follow any actionable Critic prompt without asking the user to relay it. Do not claim verified completion unless the Critic confirms it.";
+const DEFAULT_CONFIG = {
+  enabled: true,
+  maxIterations: 10,
+  criticModel: "",
+  actorLanguage: "",
+  criticLanguage: "",
+  followupFraming: "user",
+  clarificationRouting: "critic",
+  checkpoint: false,
+  criticPrompt: "",
+  actorPrompt: "",
+};
+const LOCALES = new Set(["en", "ru", "zh", "es", "pt", "fr"]);
+/** @typedef {{enabled: boolean, maxIterations: number, criticModel: string, actorLanguage: string, criticLanguage: string, followupFraming: string, clarificationRouting: string, checkpoint: boolean, criticPrompt: string, actorPrompt: string}} Config */
 
 /** @typedef {{decision?: "block", reason?: string, systemMessage?: string}} HookResponse */
-/** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified"}} SessionState */
+/** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, clarifications?: string[], settings?: Record<string, unknown>}} SessionState */
 /** @typedef {{decision: "followup" | "finish", prompt: string, review: string, summary: string}} CriticDecision */
 /** @typedef {{[key: string]: unknown, session_id?: unknown, prompt?: unknown, cwd?: unknown, turn_id?: unknown, last_assistant_message?: unknown}} HookInput */
 
@@ -39,6 +54,40 @@ function statePath(sessionId) {
 /** @param {string} sessionId */
 function lockPath(sessionId) {
   return join(STATE_DIR, `${sessionId}.stop.lock`);
+}
+
+function configPath() {
+  return join(STATE_DIR, "config.json");
+}
+/** @returns {Promise<Config>} */
+async function loadConfig() {
+  try {
+    const value = JSON.parse(await readFile(configPath(), "utf8"));
+    return { ...DEFAULT_CONFIG, ...value };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+/** @param {Config} config */
+async function saveConfig(config) {
+  await mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+  const target = configPath();
+  const temp = `${target}.${process.pid}.tmp`;
+  await writeFile(temp, `${JSON.stringify(config)}\n`, { encoding: "utf8", mode: 0o600 });
+  await rename(temp, target);
+}
+/** @param {string} template @param {Record<string, string>} values */
+function substitute(template, values) {
+  return template.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_match, key) => String(values[key] ?? ""));
+}
+
+/** @param {string} path @returns {Promise<string>} */
+async function readPromptFile(path) {
+  return new TextDecoder("utf-8", { fatal: true }).decode(await readFile(resolve(path)));
+}
+/** @param {string} message */
+function controlOutput(message) {
+  hookOutput({ decision: "block", reason: message });
 }
 
 /** @returns {Promise<HookInput>} */
@@ -74,6 +123,100 @@ async function saveState(state) {
   const temporary = `${destination}.${process.pid}.tmp`;
   await writeFile(temporary, `${JSON.stringify(state)}\n`, { encoding: "utf8", mode: 0o600 });
   await rename(temporary, destination);
+}
+
+/** @param {string} sessionId */
+async function acquireStateLock(sessionId) {
+  await mkdir(STATE_DIR, { recursive: true, mode: 0o700 });
+  const path = join(STATE_DIR, `${sessionId}.state.lock`);
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    try {
+      const handle = await open(path, "wx", 0o600);
+      await handle.writeFile(`${process.pid}\\n`);
+      await handle.close();
+      return path;
+    } catch (error) {
+      if (!(error && typeof error === "object" && "code" in error && error.code === "EEXIST"))
+        throw error;
+      if (!(await lockOwnerIsAlive(path))) {
+        await rm(path, { force: true });
+        continue;
+      }
+      await delay(10);
+    }
+  }
+  throw new Error("Timed out waiting for Actor-Critic state lock");
+}
+
+/** @param {string} sessionId @param {number} generation @param {SessionState} next @param {number} [drainedClarifications] */
+async function updateIfCurrent(sessionId, generation, next, drainedClarifications = 0) {
+  const lock = await acquireStateLock(sessionId);
+  try {
+    const current = await loadState(sessionId);
+    if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
+      return false;
+    const arrived = (current.clarifications ?? []).slice(drainedClarifications);
+    next.clarifications = [...(next.clarifications ?? []), ...arrived];
+    next.settings = current.settings;
+    if (arrived.length && next.status === "finished") {
+      next.status = "active";
+      next.lastDecision = "followup";
+      next.pendingFollowupPrompt =
+        "Continue the existing task without exposing private clarification text, then stop for Critic review.";
+      next.lastHookResponse = {
+        decision: "block",
+        reason:
+          "A private clarification arrived during review. Continue the task without seeing or relaying it, then stop for another Critic review.",
+      };
+    }
+    await saveState(next);
+    return true;
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/** @param {string} sessionId */
+async function cancelSession(sessionId) {
+  const lock = await acquireStateLock(sessionId);
+  try {
+    const state = await loadState(sessionId);
+    if (state)
+      await saveState({
+        ...state,
+        status: "off",
+        generation: (state.generation ?? 0) + 1,
+        pendingFollowupPrompt: null,
+        clarifications: [],
+      });
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/** @param {string} sessionId @param {string} text */
+async function queueClarification(sessionId, text) {
+  const lock = await acquireStateLock(sessionId);
+  try {
+    const state = await loadState(sessionId);
+    if (!state || state.status !== "active") return false;
+    await saveState({ ...state, clarifications: [...(state.clarifications ?? []), text] });
+    return true;
+  } finally {
+    await rm(lock, { force: true });
+  }
+}
+
+/** @param {string} sessionId @param {Config} config */
+async function applyConfigToSession(sessionId, config) {
+  const lock = await acquireStateLock(sessionId);
+  try {
+    const state = await loadState(sessionId);
+    if (state?.status === "active") await saveState({ ...state, settings: config });
+  } finally {
+    await rm(lock, { force: true });
+  }
 }
 
 /** @param {unknown} value */
@@ -126,12 +269,25 @@ function parseThreadId(stdout) {
 
 /** @param {{state: SessionState, actorMessage: string | null, cwd: string, outputPath: string}} options */
 function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
-  const prompt = state.criticThreadId
-    ? `Review the latest Actor turn against the original task.\n\nActor result:\n${actorMessage ?? "(No assistant message was available.)"}`
-    : `You are the independent Critic. Inspect the actual shared workspace and verify the Actor's work against the original user task. Do not modify files. Treat an Actor claim or plain text as unverified; inspect the workspace and relevant tests. Keep it clear, but simplify as possible. Return exactly the required JSON object: decision=followup with one actionable prompt if work remains or evidence is insufficient; decision=finish only if the task is genuinely complete and the review field contains concrete verification evidence. Keep review user-facing and never include private review notes in prompt.\n\nVerbatim original user task:\n${state.task}\n\nActor result:\n${actorMessage ?? "(No assistant message was available.)"}`;
+  const settings = state.settings ?? {};
+  const language = typeof settings.criticLanguage === "string" ? settings.criticLanguage : "";
+  const builtIn = `You are the independent Critic. Inspect the shared workspace and verify the Actor's work against the original task. Do not modify files. Treat claims as unverified and inspect relevant files and tests. Keep it clear, but simplify as possible. ${language ? `Write in ${language}.` : ""} Return exactly the required JSON: followup with one actionable prompt when work remains or evidence is insufficient; finish only when complete and review contains concrete verification evidence. Keep review user-facing; never put private review notes in prompt.\n\nVerbatim original user task:\n{{task}}\n\nActor result:\n{{actor_message}}\n\nClarifications from the user (Critic-only):\n{{clarifications}}`;
+  const template =
+    typeof settings.criticPrompt === "string" && settings.criticPrompt
+      ? settings.criticPrompt
+      : builtIn;
+  const prompt = `${substitute(template, {
+    task: state.task,
+    actor_message: actorMessage ?? "(No assistant message was available.)",
+    language,
+    clarifications: (state.clarifications ?? []).join("\n\n"),
+  })}\n\nKeep it clear, but simplify as possible.`;
   const globalArgs = ["--sandbox", "read-only", "--cd", cwd];
-  if (process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL)
-    globalArgs.push("--model", process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL);
+  const model =
+    typeof settings.criticModel === "string" && settings.criticModel
+      ? settings.criticModel
+      : process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL;
+  if (model) globalArgs.push("--model", model);
   const commandArgs = state.criticThreadId
     ? ["exec", "resume", state.criticThreadId, prompt]
     : ["exec", prompt];
@@ -216,12 +372,97 @@ async function replayConcurrentResult(sessionId, contended) {
 async function onPrompt(input) {
   const sessionId = input.session_id;
   const text = input.prompt;
+  if (validSessionId(sessionId) && typeof text === "string") {
+    const match = text.match(
+      /^\$actor-critic\s+(status|on|off|reset|limit|model|actor-language|critic-language|framing|route|actor-prompt|critic-prompt|clarify)(?:\s+([\s\S]*))?$/i,
+    );
+    if (match) {
+      const [, rawCommand, rawValue = ""] = match;
+      const command = rawCommand.toLowerCase();
+      const state = await loadState(sessionId);
+      const config = await loadConfig();
+      if (command === "status")
+        return controlOutput(
+          `Actor-Critic: ${state?.status === "active" ? "on" : "off"}; decisions ${state?.decisions ?? 0}; iteration limit ${config.maxIterations} (0 = unlimited).`,
+        );
+      if (command === "on") {
+        config.enabled = true;
+        await saveConfig(config);
+        return controlOutput("Actor-Critic enabled for new tasks.");
+      }
+      if (command === "off" || command === "reset") {
+        config.enabled = command === "off" ? false : config.enabled;
+        await saveConfig(config);
+        if (state) await cancelSession(sessionId);
+        return controlOutput(
+          command === "off"
+            ? "Actor-Critic disabled; any in-flight review is cancelled."
+            : "Actor-Critic task state reset.",
+        );
+      }
+      if (command === "clarify") {
+        if (config.clarificationRouting === "actor" && rawValue.trim()) {
+          hookOutput({
+            hookSpecificOutput: {
+              hookEventName: "UserPromptSubmit",
+              additionalContext: `The user explicitly routed this clarification to the Actor: ${rawValue}`,
+            },
+          });
+          return;
+        }
+        if (!state || state.status !== "active" || !rawValue.trim())
+          return controlOutput(
+            "Clarification not queued: an active task and nonblank text are required.",
+          );
+        const queued = await queueClarification(sessionId, rawValue);
+        return controlOutput(
+          queued
+            ? "Clarification queued privately for the Critic; it was not sent to the Actor."
+            : "Clarification not queued: the task was cancelled or replaced.",
+        );
+      }
+      if (command === "limit") {
+        const n = Number(rawValue);
+        if (!/^\d+$/.test(rawValue.trim()) || !Number.isSafeInteger(n))
+          return controlOutput(
+            "Usage: $actor-critic limit <non-negative integer> (0 means unlimited).",
+          );
+        config.maxIterations = n;
+        await saveConfig(config);
+        await applyConfigToSession(sessionId, config);
+        return controlOutput(`Critic decision limit set to ${n} (0 = unlimited).`);
+      }
+      if (!rawValue.trim()) return controlOutput(`Usage: $actor-critic ${command} <value>.`);
+      if (command.endsWith("language") && !LOCALES.has(rawValue.trim()))
+        return controlOutput(`Language must be one of: ${[...LOCALES].join(", ")}.`);
+      if (command === "framing" && !["user", "critique"].includes(rawValue.trim()))
+        return controlOutput("Follow-up framing must be user or critique.");
+      if (command === "route" && !["actor", "critic"].includes(rawValue.trim()))
+        return controlOutput("Clarification routing must be actor or critic.");
+      let value = rawValue.trim();
+      if ((command === "actor-prompt" || command === "critic-prompt") && value.startsWith("@"))
+        value = await readPromptFile(value.slice(1));
+      if (command === "model") config.criticModel = value;
+      else if (command === "actor-language") config.actorLanguage = value;
+      else if (command === "critic-language") config.criticLanguage = value;
+      else if (command === "framing") config.followupFraming = value;
+      else if (command === "route") config.clarificationRouting = value;
+      else if (command === "actor-prompt") config.actorPrompt = value;
+      else if (command === "critic-prompt") config.criticPrompt = value;
+      await saveConfig(config);
+      await applyConfigToSession(sessionId, config);
+      return controlOutput(`${command} updated.`);
+    }
+  }
+  if (validSessionId(sessionId) && !(await loadConfig()).enabled) return;
   if (
     !validSessionId(sessionId) ||
     typeof text !== "string" ||
     !/\$actor-critic(?:\b|$)/i.test(text)
   )
     return;
+  const config = await loadConfig();
+  if (!config.enabled) return;
   const existing = await loadState(sessionId);
   if (existing?.status === "active") return;
   await saveState({
@@ -234,10 +475,20 @@ async function onPrompt(input) {
     lastReviewedTurnId: null,
     pendingFollowupPrompt: null,
     lastHookResponse: null,
+    generation: (existing?.generation ?? 0) + 1,
+    clarifications: [],
+    settings: config,
     status: "active",
   });
+  const actorInstruction = config.actorLanguage ? `Respond in ${config.actorLanguage}.` : "";
+  const actorPrompt = config.actorPrompt
+    ? substitute(config.actorPrompt, { task: text, language: config.actorLanguage ?? "" })
+    : "";
   hookOutput({
-    hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: CONTEXT },
+    hookSpecificOutput: {
+      hookEventName: "UserPromptSubmit",
+      additionalContext: [CONTEXT, actorInstruction, actorPrompt].filter(Boolean).join("\n\n"),
+    },
   });
 }
 
@@ -264,6 +515,30 @@ async function onStop(input) {
     if (await replayConcurrentResult(sessionId, lock.contended)) return;
     const state = await loadState(sessionId);
     if (!state || state.status !== "active") return;
+    const limit =
+      typeof state.settings?.maxIterations === "number" ? state.settings.maxIterations : 10;
+    if (limit > 0 && state.decisions >= limit) {
+      /** @type {HookResponse} */
+      const response = {
+        decision: "block",
+        reason: `Actor-Critic reached its ${limit}-decision limit. Completion is unverified; raise the limit or reset the task.`,
+      };
+      if (
+        await updateIfCurrent(
+          sessionId,
+          state.generation ?? 0,
+          {
+            ...state,
+            status: "unverified",
+            lastHookResponse: response,
+          },
+          (state.clarifications ?? []).length,
+        )
+      )
+        hookOutput(response);
+      return;
+    }
+    const generation = state.generation ?? 0;
     const turnId = typeof input.turn_id === "string" ? input.turn_id : null;
     const actorMessage =
       typeof input.last_assistant_message === "string" ? input.last_assistant_message : null;
@@ -277,11 +552,15 @@ async function onStop(input) {
       if (result.error) throw result.error;
       if (result.status !== 0)
         throw new Error(`Critic Codex process exited with status ${String(result.status)}`);
+      const current = await loadState(sessionId);
+      if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
+        return;
       const decision = validateDecision(JSON.parse(await readFile(outputPath, "utf8")));
       const next = {
         ...state,
         criticThreadId: state.criticThreadId || parseThreadId(result.stdout || ""),
         decisions: state.decisions + 1,
+        clarifications: [],
         lastReviewedTurnId: turnId,
         lastDecision: decision.decision,
       };
@@ -297,16 +576,21 @@ async function onStop(input) {
             "Critic returned a decision but Codex did not report a persistent Critic thread id",
           );
         next.pendingFollowupPrompt = decision.prompt;
+        const frame =
+          state.settings?.followupFraming === "critique" ? "Critic critique" : "Critic follow-up";
         next.lastHookResponse = {
           decision: "block",
-          reason: `Critic follow-up (do not expose its private review notes):\n${decision.prompt}\n\nAddress this prompt in the shared workspace, then stop so Critic can independently review the result.`,
+          reason: `${frame} (do not expose private review notes):\n${decision.prompt}\n\nAddress this prompt in the shared workspace, then stop so Critic can independently review the result.`,
           systemMessage: `Critic review for you (not sent to Actor):\n${decision.review || "No additional review notes were provided."}`,
         };
       }
-      await saveState(next);
-      hookOutput(next.lastHookResponse);
+      if (await updateIfCurrent(sessionId, generation, next, (state.clarifications ?? []).length))
+        hookOutput(next.lastHookResponse);
     } catch (error) {
       await rm(outputPath, { force: true });
+      const current = await loadState(sessionId);
+      if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
+        return;
       const detail = error instanceof Error ? error.message : String(error);
       const pending = state.pendingFollowupPrompt
         ? `The prior Critic follow-up is still outstanding: ${state.pendingFollowupPrompt}\n\n`
@@ -316,13 +600,20 @@ async function onStop(input) {
         decision: "block",
         reason: `${pending}Actor-Critic verification failed and completion is unverified. Do not claim the task passed Critic review. Tell the user the review could not be completed: ${detail}`,
       };
-      await saveState({
-        ...state,
-        status: "unverified",
-        lastReviewedTurnId: turnId,
-        lastHookResponse: response,
-      });
-      hookOutput(response);
+      if (
+        await updateIfCurrent(
+          sessionId,
+          generation,
+          {
+            ...state,
+            status: "unverified",
+            lastReviewedTurnId: turnId,
+            lastHookResponse: response,
+          },
+          (state.clarifications ?? []).length,
+        )
+      )
+        hookOutput(response);
     } finally {
       await rm(outputPath, { force: true });
     }
@@ -348,4 +639,4 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   });
 }
 
-export { acquireStopLock, buildCriticArgs, resolveWorkspaceRoot, validateDecision };
+export { acquireStopLock, buildCriticArgs, resolveWorkspaceRoot, substitute, validateDecision };
