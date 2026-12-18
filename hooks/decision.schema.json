@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "decision": { "type": "string", "enum": ["followup", "finish"] },
+    "prompt": { "type": "string" },
+    "review": { "type": "string" },
+    "summary": { "type": "string" }
+  },
+  "required": ["decision", "prompt", "review", "summary"]
+}
