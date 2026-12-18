@@ -52,7 +52,9 @@ async function createScriptedCodex(directory) {
     `#!/usr/bin/env node
 import { appendFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
+if (process.env.ACTOR_CRITIC_CHILD !== "1") { process.stderr.write("child marker missing\\n"); process.exit(2); }
 if (process.env.FAKE_CALL_LOG) appendFileSync(process.env.FAKE_CALL_LOG, "call\\n");
+if (process.env.FAKE_INVOCATIONS) appendFileSync(process.env.FAKE_INVOCATIONS, JSON.stringify({ marker: process.env.ACTOR_CRITIC_CHILD, args }) + "\\n");
 if (process.env.FAKE_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_DELAY_MS)));
 const fail = (message) => { process.stderr.write(message + "\\n"); process.exit(2); };
 const execIndex = args.indexOf("exec");
@@ -166,10 +168,12 @@ test("same-turn identical Stop events preserve/review follow-ups, resume state, 
   await createGitWorkspace(workspace);
   await mkdir(subdirectory, { recursive: true });
   const codex = await createScriptedCodex(directory);
+  const invocationLog = join(directory, "critic-invocations.jsonl");
   const common = {
     CODEX_HOME: profile,
     ACTOR_CRITIC_CODEX_BIN: codex,
     FAKE_EXPECT_CWD: workspace,
+    FAKE_INVOCATIONS: invocationLog,
   };
   const prompt = "$actor-critic Implement the exact user task.";
   const input = {
@@ -199,6 +203,48 @@ test("same-turn identical Stop events preserve/review follow-ups, resume state, 
   let state = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(state.criticThreadId, "critic-thread-1");
   assert.equal(state.decisions, 1);
+  const initialCall = JSON.parse((await readFile(invocationLog, "utf8")).trim().split("\n")[0]);
+  assert.equal(initialCall.marker, "1");
+  const execIndex = initialCall.args.indexOf("exec");
+  const criticPrompt = initialCall.args[execIndex + 1];
+  assert.ok(
+    criticPrompt.includes(prompt),
+    "Critic prompt retains the original invocation verbatim",
+  );
+
+  const childPromptInput = {
+    session_id: "child-activation",
+    cwd: subdirectory,
+    prompt: criticPrompt,
+  };
+  assert.equal(invoke("prompt", childPromptInput, { ...common, ACTOR_CRITIC_CHILD: "1" }), "");
+  await assert.rejects(readFile(join(profile, "actor-critic", "child-activation.json"), "utf8"));
+
+  const childStopState = {
+    ...state,
+    sessionId: "child-stop",
+    task: criticPrompt,
+    status: "active",
+    criticThreadId: null,
+    decisions: 0,
+    pendingFollowupPrompt: null,
+    lastHookResponse: null,
+  };
+  await writeFile(join(profile, "actor-critic", "child-stop.json"), JSON.stringify(childStopState));
+  assert.equal(
+    invoke(
+      "stop",
+      {
+        ...childPromptInput,
+        session_id: "child-stop",
+        turn_id: "child-turn",
+        last_assistant_message: "Critic result",
+      },
+      { ...common, ACTOR_CRITIC_CHILD: "1" },
+    ),
+    "",
+  );
+  assert.equal((await readFile(invocationLog, "utf8")).trim().split("\n").length, 1);
 
   const repeated = JSON.parse(
     invoke(
@@ -230,6 +276,14 @@ test("same-turn identical Stop events preserve/review follow-ups, resume state, 
   assert.equal(state.status, "finished");
   assert.equal(state.decisions, 3);
   assert.equal(state.pendingFollowupPrompt, null);
+  const calls = (await readFile(invocationLog, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every((call) => call.marker === "1"));
+  assert.equal(calls[1].args[calls[1].args.indexOf("exec") + 1], "resume");
+  assert.equal(calls[2].args[calls[2].args.indexOf("exec") + 1], "resume");
 });
 
 test("simultaneous identical Stop handlers serialize and share one Critic result", async (t) => {

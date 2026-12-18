@@ -151,6 +151,7 @@ function runCritic(options) {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     timeout: 590_000,
+    env: { ...process.env, ACTOR_CRITIC_CHILD: "1" },
   });
 }
 
@@ -331,6 +332,7 @@ async function onStop(input) {
 }
 
 async function main() {
+  if (process.env.ACTOR_CRITIC_CHILD === "1") return;
   const action = process.argv[2];
   const input = await readInput();
   if (action === "prompt") return onPrompt(input);
