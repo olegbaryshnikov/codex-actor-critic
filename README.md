@@ -36,7 +36,7 @@ The Critic always uses Codex's enforced `--sandbox read-only` mode for initial a
 Commands are exact control-only prompts and are consumed by `UserPromptSubmit` (blocked before the Actor sees them). Results appear as the hook's blocking reason; they do not start a coding task.
 
 - `$actor-critic status`, `on`, `off`, or `reset`
-- `$actor-critic limit N` (`0` means unlimited; default 10 decisions)
+- `$actor-critic limit N` (`0` means unlimited; default 10 Critic subprocess attempts per task, including rejected clarification acknowledgements)
 - `$actor-critic model MODEL`
 - `$actor-critic actor-language LOCALE` and `critic-language LOCALE` (supported: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`)
 - `$actor-critic framing user|critique`

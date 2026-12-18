@@ -31,7 +31,7 @@ const LOCALES = new Set(["en", "ru", "zh-CN", "es", "pt", "fr", "de", "ja", "ko"
 /** @typedef {{enabled: boolean, maxIterations: number, criticModel: string, actorLanguage: string, criticLanguage: string, followupFraming: string, clarificationRouting: string, checkpoint: boolean, criticPrompt: string, actorPrompt: string}} Config */
 
 /** @typedef {{decision?: "block", reason?: string, systemMessage?: string}} HookResponse */
-/** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, clarifications?: string[], settings?: Record<string, unknown>}} SessionState */
+/** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, reviewAttempts?: number, clarifications?: string[], settings?: Record<string, unknown>}} SessionState */
 /** @typedef {{decision: "followup" | "finish", prompt: string, review: string, summary: string, clarificationsReviewed: boolean}} CriticDecision */
 /** @typedef {{[key: string]: unknown, session_id?: unknown, prompt?: unknown, cwd?: unknown, turn_id?: unknown, last_assistant_message?: unknown}} HookInput */
 
@@ -220,10 +220,10 @@ async function applyConfigToSession(sessionId, config) {
     const wasLimitBlocked =
       state?.status === "unverified" &&
       state.lastHookResponse?.reason?.includes("reached its") &&
-      state.lastHookResponse.reason.includes("decision limit");
+      state.lastHookResponse.reason.includes("attempt review limit");
     if (wasLimitBlocked && state) {
       const limit = config.maxIterations;
-      if (limit === 0 || state.decisions < limit) {
+      if (limit === 0 || (state.reviewAttempts ?? 0) < limit) {
         await saveState({ ...state, status: "active", settings: config, lastHookResponse: null });
       }
     }
@@ -411,7 +411,7 @@ async function onPrompt(input) {
       const config = await loadConfig();
       if (command === "status")
         return controlOutput(
-          `Actor-Critic: ${state?.status === "active" ? "on" : "off"}; decisions ${state?.decisions ?? 0}; iteration limit ${config.maxIterations} (0 = unlimited).`,
+          `Actor-Critic: ${state?.status === "active" ? "on" : "off"}; decisions ${state?.decisions ?? 0}; review attempts ${state?.reviewAttempts ?? 0}; attempt limit ${config.maxIterations} (0 = unlimited).`,
         );
       if (command === "on") {
         config.enabled = true;
@@ -504,6 +504,7 @@ async function onPrompt(input) {
     pendingFollowupPrompt: null,
     lastHookResponse: null,
     generation: (existing?.generation ?? 0) + 1,
+    reviewAttempts: 0,
     clarifications: [],
     settings: config,
     status: "active",
@@ -541,15 +542,16 @@ async function onStop(input) {
   }
   try {
     if (await replayConcurrentResult(sessionId, lock.contended)) return;
-    const state = await loadState(sessionId);
+    let state = await loadState(sessionId);
     if (!state || state.status !== "active") return;
     const limit =
       typeof state.settings?.maxIterations === "number" ? state.settings.maxIterations : 10;
-    if (limit > 0 && state.decisions >= limit) {
+    const reviewAttempts = state.reviewAttempts ?? 0;
+    if (limit > 0 && reviewAttempts >= limit) {
       /** @type {HookResponse} */
       const response = {
         decision: "block",
-        reason: `Actor-Critic reached its ${limit}-decision limit. Completion is unverified; raise the limit or reset the task.`,
+        reason: `Actor-Critic reached its ${limit}-attempt review limit. Completion is unverified; raise the limit or reset the task.`,
       };
       if (
         await updateIfCurrent(
@@ -567,6 +569,17 @@ async function onStop(input) {
       return;
     }
     const generation = state.generation ?? 0;
+    if (
+      !(await updateIfCurrent(
+        sessionId,
+        generation,
+        { ...state, reviewAttempts: reviewAttempts + 1 },
+        (state.clarifications ?? []).length,
+      ))
+    )
+      return;
+    state = await loadState(sessionId);
+    if (!state || state.status !== "active" || (state.generation ?? 0) !== generation) return;
     const turnId = typeof input.turn_id === "string" ? input.turn_id : null;
     const actorMessage =
       typeof input.last_assistant_message === "string" ? input.last_assistant_message : null;

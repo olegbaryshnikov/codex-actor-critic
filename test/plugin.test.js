@@ -528,7 +528,7 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
   invoke("prompt", { ...task, prompt: `$actor-critic clarify ${queuedAfterReview}` }, common);
   const limited = JSON.parse(invoke("stop", { ...task, last_assistant_message: "more" }, common));
   assert.equal(limited.decision, "block");
-  assert.match(limited.reason, /reached its 1-decision limit/);
+  assert.match(limited.reason, /reached its 1-attempt review limit/);
   const exhausted = JSON.parse(await readFile(statePath, "utf8"));
   assert.equal(exhausted.status, "unverified");
   assert.equal(exhausted.task, task.prompt);
@@ -561,6 +561,44 @@ test("text controls are consumed, private clarifications reach Critic, limits ap
   assert.ok(resumedPrompt.includes(queuedAfterReview));
   assert.ok(resumedPrompt.includes("User clarifications (Critic-only"));
   assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")).clarifications, []);
+});
+
+test("clarification acknowledgement failures cannot exceed the review-attempt limit", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-ack-limit-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const calls = join(directory, "calls.log");
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_EXPECT_RESUME: "false",
+    FAKE_DECISION: "finish",
+    FAKE_CLARIFICATIONS_REVIEWED: "false",
+    FAKE_CALL_LOG: calls,
+  };
+  const task = { session_id: "ack-limit", cwd: workspace, prompt: "$actor-critic bounded ack" };
+  invoke("prompt", { ...task, prompt: "$actor-critic limit 1" }, common);
+  invoke("prompt", task, common);
+  const text = "keep queued until acknowledged";
+  invoke("prompt", { ...task, prompt: `$actor-critic clarify ${text}` }, common);
+  const responses = [1, 2, 3].map(() =>
+    invoke("stop", { ...task, last_assistant_message: "work" }, common),
+  );
+  assert.equal(JSON.parse(responses[0]).decision, "block");
+  assert.match(JSON.parse(responses[1]).reason, /attempt review limit/);
+  assert.equal(responses[2], "");
+  assert.equal((await readFile(calls, "utf8")).trim().split("\n").length, 1);
+  const state = JSON.parse(await readFile(join(profile, "actor-critic", "ack-limit.json"), "utf8"));
+  assert.equal(state.status, "unverified");
+  assert.equal(state.reviewAttempts, 1);
+  assert.equal(state.decisions, 0);
+  assert.equal(state.task, task.prompt);
+  assert.equal(state.criticThreadId, "critic-thread-1");
+  assert.deepEqual(state.clarifications, [text]);
 });
 
 test("unacknowledged private clarifications remain queued and prevent completion", async (t) => {
