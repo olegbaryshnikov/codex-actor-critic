@@ -58,9 +58,13 @@ if (process.env.ACTOR_CRITIC_CHILD !== "1") { process.stderr.write("child marker
 if (process.env.FAKE_CALL_LOG) appendFileSync(process.env.FAKE_CALL_LOG, "call\\n");
 if (process.env.FAKE_INVOCATIONS) appendFileSync(process.env.FAKE_INVOCATIONS, JSON.stringify({ marker: process.env.ACTOR_CRITIC_CHILD, args }) + "\\n");
 if (process.env.FAKE_DELAY_MS) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_DELAY_MS)));
+if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\\n");
+if (process.env.FAKE_EXIT_CODE) process.exit(Number(process.env.FAKE_EXIT_CODE));
 const fail = (message) => { process.stderr.write(message + "\\n"); process.exit(2); };
 const execIndex = args.indexOf("exec");
 if (args[0] !== "--sandbox" || args[1] !== "read-only") fail("sandbox must be global and read-only");
+const configIndex = args.indexOf("--config");
+if (configIndex < 0 || args[configIndex + 1] !== 'approval_policy="never"') fail("noninteractive approval policy missing");
 const cwdIndex = args.indexOf("--cd");
 if (cwdIndex < 0 || args[cwdIndex + 1] !== process.env.FAKE_EXPECT_CWD) fail("workspace must be passed globally");
 if (execIndex < 4) fail("Codex exec subcommand missing");
@@ -274,6 +278,8 @@ test("Critic decisions require structured fields and evidence to finish", () => 
 });
 
 test("Codex CLI 0.179 parses actual initial and resume invocations in help mode without provider calls", () => {
+  const oldCriticBase = process.env.ACTOR_CRITIC_CRITIC_BASE_URL;
+  process.env.ACTOR_CRITIC_CRITIC_BASE_URL = "http://127.0.0.1:41093/v1";
   const cases = [
     {
       state: baseState,
@@ -294,6 +300,11 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
       outputPath: entry.outputPath,
     });
     assert.deepEqual(args.slice(0, 4), ["--sandbox", "read-only", "--cd", root]);
+    assert.equal(args[args.indexOf("--config") + 1], 'approval_policy="never"');
+    assert.equal(
+      args[args.lastIndexOf("--config") + 1],
+      'model_providers.zai.base_url="http://127.0.0.1:41093/v1"',
+    );
     assert.ok(args.includes("--output-schema"));
     assert.ok(args.includes("--output-last-message"));
     assert.ok(args.includes("--json"));
@@ -304,6 +315,8 @@ test("Codex CLI 0.179 parses actual initial and resume invocations in help mode 
     });
     assert.match(output, entry.expected);
   }
+  if (oldCriticBase === undefined) delete process.env.ACTOR_CRITIC_CRITIC_BASE_URL;
+  else process.env.ACTOR_CRITIC_CRITIC_BASE_URL = oldCriticBase;
 });
 
 test("same-turn identical Stop events preserve/review follow-ups, resume state, and isolate user review", async (t) => {
@@ -834,4 +847,74 @@ test("off during an outstanding Critic run prevents its late continuation", asyn
   );
   assert.equal(saved.status, "off");
   assert.equal(saved.pendingFollowupPrompt, null);
+});
+
+test("Critic child failure is actionable, privately diagnosed, and never marks completion verified", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-critic-failure-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const task = { session_id: "critic-failure", cwd: workspace, prompt: "$actor-critic fail child" };
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_EXPECT_RESUME: "false",
+    FAKE_EXIT_CODE: "7",
+    FAKE_STDERR: "ERROR approval required; Bearer super-secret-value PRIVATE review payload",
+  };
+  invoke("prompt", task, common);
+  const response = JSON.parse(invoke("stop", { ...task, last_assistant_message: "done" }, common));
+  assert.equal(response.decision, "block");
+  assert.match(response.reason, /Critic Codex exited with status 7/);
+  assert.match(response.reason, /completion is unverified/);
+  assert.doesNotMatch(JSON.stringify(response), /super-secret-value|PRIVATE review payload/);
+  const state = JSON.parse(
+    await readFile(join(profile, "actor-critic", "critic-failure.json"), "utf8"),
+  );
+  assert.equal(state.status, "unverified");
+  assert.equal(state.decisions, 0);
+  assert.equal(state.criticThreadId, null);
+  const diagnostic = JSON.parse(await readFile(state.criticDiagnosticPath, "utf8"));
+  assert.equal(diagnostic.exitCode, 7);
+  assert.equal(diagnostic.signal, null);
+  assert.match(diagnostic.stderr, /approval required/);
+  assert.doesNotMatch(diagnostic.stderr, /super-secret-value|PRIVATE review payload/);
+  assert.equal(diagnostic.stderr.includes("Bearer "), false);
+});
+
+test("Critic subprocess timeout is captured separately and leaves completion unverified", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "codex-ac-critic-timeout-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const profile = join(directory, "profile");
+  const workspace = join(directory, "project");
+  await createGitWorkspace(workspace);
+  const codex = await createScriptedCodex(directory);
+  const task = {
+    session_id: "critic-timeout",
+    cwd: workspace,
+    prompt: "$actor-critic timeout child",
+  };
+  const common = {
+    CODEX_HOME: profile,
+    ACTOR_CRITIC_CODEX_BIN: codex,
+    ACTOR_CRITIC_CHILD_TIMEOUT_MS: "25",
+    FAKE_DELAY_MS: "250",
+    FAKE_EXPECT_CWD: workspace,
+    FAKE_EXPECT_RESUME: "false",
+  };
+  invoke("prompt", task, common);
+  const response = JSON.parse(invoke("stop", { ...task, last_assistant_message: "done" }, common));
+  assert.match(response.reason, /Critic Codex timed out/);
+  assert.match(response.reason, /completion is unverified/);
+  const state = JSON.parse(
+    await readFile(join(profile, "actor-critic", "critic-timeout.json"), "utf8"),
+  );
+  assert.equal(state.status, "unverified");
+  const diagnostic = JSON.parse(await readFile(state.criticDiagnosticPath, "utf8"));
+  assert.equal(diagnostic.timedOut, true);
+  assert.equal(diagnostic.exitCode, null);
+  assert.ok(diagnostic.signal);
 });

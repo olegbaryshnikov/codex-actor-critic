@@ -31,7 +31,7 @@ const LOCALES = new Set(["en", "ru", "zh-CN", "es", "pt", "fr", "de", "ja", "ko"
 /** @typedef {{enabled: boolean, maxIterations: number, criticModel: string, actorLanguage: string, criticLanguage: string, followupFraming: string, clarificationRouting: string, checkpoint: boolean, criticPrompt: string, actorPrompt: string}} Config */
 
 /** @typedef {{decision?: "block", reason?: string, systemMessage?: string}} HookResponse */
-/** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, reviewAttempts?: number, clarifications?: string[], settings?: Record<string, unknown>}} SessionState */
+/** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, reviewAttempts?: number, clarifications?: string[], criticDiagnosticPath?: string | null, settings?: Record<string, unknown>}} SessionState */
 /** @typedef {{decision: "followup" | "finish", prompt: string, review: string, summary: string, clarificationsReviewed: boolean}} CriticDecision */
 /** @typedef {{[key: string]: unknown, session_id?: unknown, prompt?: unknown, cwd?: unknown, turn_id?: unknown, last_assistant_message?: unknown}} HookInput */
 
@@ -314,6 +314,11 @@ function buildCriticArgs({ state, actorMessage, cwd, outputPath }) {
       ? settings.criticModel
       : process.env.CODEX_ACTOR_CRITIC_CRITIC_MODEL;
   if (model) globalArgs.push("--model", model);
+  // Codex 0.179.0 documents this CLI override; it disables interactive approval
+  // prompts without changing the independently enforced read-only sandbox.
+  globalArgs.push("--config", 'approval_policy="never"');
+  const criticBaseUrl = process.env.ACTOR_CRITIC_CRITIC_BASE_URL;
+  if (criticBaseUrl) globalArgs.push("--config", `model_providers.zai.base_url="${criticBaseUrl}"`);
   const commandArgs = state.criticThreadId
     ? ["exec", "resume", state.criticThreadId, prompt]
     : ["exec", prompt];
@@ -332,9 +337,51 @@ function runCritic(options) {
   return spawnSync(process.env.ACTOR_CRITIC_CODEX_BIN || "codex", buildCriticArgs(options), {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
-    timeout: 590_000,
+    timeout: Number(process.env.ACTOR_CRITIC_CHILD_TIMEOUT_MS) || 590_000,
     env: { ...process.env, ACTOR_CRITIC_CHILD: "1" },
   });
+}
+
+/** @param {{status: number | null, signal: string | null, error?: (Error & {code?: string}) | null, stderr?: string | null}} result */
+function safeCriticDiagnostics(result) {
+  const stderr = typeof result.stderr === "string" ? result.stderr : "";
+  const useful = stderr
+    .split(/\r?\n/)
+    .filter((line) =>
+      /\b(error|warning|failed|failure|timed out|timeout|approval|sandbox)\b/i.test(line),
+    )
+    .map((line) =>
+      line
+        .replace(
+          /authorization|bearer\s+\S+|(?:api[_-]?key|token|secret)[=:]\s*[^\s,;]+/gi,
+          "[REDACTED]",
+        )
+        .replace(/https?:\/\/[^\s?]+\?[^\s]+/gi, "[URL REDACTED]")
+        .replace(/\bPRIVATE\b.*$/i, "[PRIVATE OUTPUT REDACTED]"),
+    )
+    .slice(-12);
+  return {
+    exitCode: Number.isInteger(result.status) ? result.status : null,
+    signal: result.signal ?? null,
+    timedOut: result.error?.code === "ETIMEDOUT",
+    errorCode: result.error?.code ?? null,
+    errorMessage: result.error ? String(result.error.message).slice(0, 400) : null,
+    stderr: useful.join("\n").slice(-4000),
+  };
+}
+
+/** @param {string} sessionId @param {number} attempt @param {ReturnType<typeof safeCriticDiagnostics>} diagnostics */
+async function saveCriticDiagnostics(sessionId, attempt, diagnostics) {
+  const directory = join(STATE_DIR, "diagnostics");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, `${sessionId}-${attempt}.json`);
+  const file = await open(path, "w", 0o600);
+  try {
+    await file.writeFile(`${JSON.stringify(diagnostics, null, 2)}\n`, "utf8");
+  } finally {
+    await file.close();
+  }
+  return path;
 }
 
 /** @param {string} lockFile @returns {Promise<boolean>} */
@@ -588,11 +635,19 @@ async function onStop(input) {
     );
     const outputPath = join(STATE_DIR, "tmp", `${sessionId}-${process.pid}.json`);
     await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
+    let diagnosticPath = null;
     try {
       const result = runCritic({ state, actorMessage, cwd, outputPath });
-      if (result.error) throw result.error;
-      if (result.status !== 0)
-        throw new Error(`Critic Codex process exited with status ${String(result.status)}`);
+      if (result.error || result.status !== 0) {
+        const diagnostics = safeCriticDiagnostics(result);
+        diagnosticPath = await saveCriticDiagnostics(sessionId, reviewAttempts + 1, diagnostics);
+        const outcome = diagnostics.timedOut
+          ? `Critic Codex timed out (signal ${diagnostics.signal ?? "none"})`
+          : diagnostics.exitCode !== null
+            ? `Critic Codex exited with status ${diagnostics.exitCode}${diagnostics.signal ? ` (signal ${diagnostics.signal})` : ""}`
+            : `Critic Codex could not start (${diagnostics.errorCode ?? "unknown error"})`;
+        throw new Error(`${outcome}; sanitized diagnostics saved separately`);
+      }
       const current = await loadState(sessionId);
       if (!current || current.status !== "active" || (current.generation ?? 0) !== generation)
         return;
@@ -671,6 +726,7 @@ async function onStop(input) {
             ...state,
             status: "unverified",
             lastReviewedTurnId: turnId,
+            criticDiagnosticPath: diagnosticPath,
             lastHookResponse: response,
           },
           (state.clarifications ?? []).length,
