@@ -2,17 +2,15 @@
 
 **Codex builds. A separate Critic checks the work.**
 
-Actor-Critic gives your Codex coding session a persistent, read-only reviewer. The Critic inspects files and checks against your original request, sends actionable feedback to the Actor when work remains, and reports its review before accepting completion.
-
-**Build → review → refine**, without copying feedback between chats.
+A separate, persistent Critic reads Actor’s files, runs checks, and sends fixes back automatically before accepting completion.
 
 ## See it in action
 
-![Live Codex Actor-Critic demo: Actor creates a URL cleaner and tests; a separate read-only Critic inspects the files and reruns the checks; the final CLI removes tracking parameters while keeping duplicates and fragments](docs/demos/codex-actor-critic-live.gif)
+![Real Codex run: English Actor builds a URL cleaner; Russian Critic finds missing stdout/stderr assertions, requests a fix, resumes review, and accepts the corrected result](docs/demos/codex-actor-critic-live.gif)
 
-**URL cleaner + CLI → Actor builds and tests → Critic independently checks → cleaned link.** Both sessions pass **5/5 unit tests + real CLI smoke checks**; the final shot shows the generated CLI in use.
+**Critic catches missing stdout/stderr checks. Actor fixes them. Critic reruns both test commands and accepts the result.**
 
-_Real Codex CLI and `gpt-6-luna` via Arena. Condensed live transcript in a Codex CLI-inspired terminal frame; captions are editorial, waits and long outputs are shortened. The Critic accepted this task without requesting a follow-up. [Recording details](docs/demos/README.md)._
+_Real run: **Actor EN / Critic RU**, `gpt-6-luna` via Arena. Condensed event replay; no translated messages or scripted decisions. [Recording details](docs/demos/README.md)._
 
 [Install](#install) · [Use it](#use-it) · [Controls](#controls) · [Configuration](#configuration) · [How it works](#how-it-works) · [Development](#development)
 
@@ -38,9 +36,9 @@ $actor-critic Add a URL cleaner CLI. Remove tracking parameters, preserve
 other query parameters and fragments, and cover the behavior with tests.
 ```
 
-1. **Actor builds** in your current Codex thread.
-2. **Critic reviews** in a separate persistent thread with read-only access to the workspace.
-3. **Follow-up or finish:** actionable feedback returns to Actor automatically; an accepted finish shows the review to you.
+1. **Actor edits files** in your current Codex thread.
+2. **Critic reads the same files and runs checks** in its own persistent, read-only thread.
+3. **Actor receives fixes automatically.** Critic reviews the changes again; you receive its review when it accepts completion.
 
 Add a clarification without interrupting the Actor's context:
 
@@ -106,7 +104,7 @@ Provider-free regressions exercise the **actual Codex process** against scripted
 - **Codex CLI is the target.** Desktop behavior and live cancellation have not been verified.
 - There is no interactive pre-review checkpoint or per-tool Critic allowlist in the tested integration.
 - Decisions use constrained JSON at the hook boundary, not native tools named `submit_followup` / `finish_task`.
-- The GIF shows live inspection, test execution, and accepted finish. Follow-up/resume and cancellation guards also have scripted regression coverage; this live run did not exercise them.
+- The GIF shows one real Critic follow-up, Actor’s fix, same-thread Critic resume, and accepted finish. Live cancellation has not been verified.
 
 ## Development
 
