@@ -1,6 +1,6 @@
 # Live demo
 
-`codex-actor-critic-live.gif` is a **42-second edit of a genuine 48-second run** using Codex CLI **0.179.0**, `gpt-6-luna` via Arena, and plugin commit **cec18c220b6ccb61bdb4eadfc89502da11bf4395**. Actor uses the native CLI and installed hooks; Critic runs in a separate persistent App Server thread over stdio. The installed runtime matched the checkout, and both native hooks were trusted through the actual CLI UI.
+`codex-actor-critic-live.gif` is a **39.2-second edit of a genuine 48-second run** using Codex CLI **0.179.0**, `gpt-6-luna` via Arena, and plugin commit **cec18c220b6ccb61bdb4eadfc89502da11bf4395**. Actor uses the native CLI and installed hooks; Critic runs in a separate persistent App Server thread over stdio. The installed runtime matched the checkout, and both native hooks were trusted through the actual CLI UI.
 
 ## What it shows
 
@@ -13,7 +13,9 @@ The tests run with `node test/clean-url.test.mjs` and `bash test/cli.sh`. This h
 
 ## Presentation and provenance
 
-This is a **CLI event-transcript edit in a dark Codex-inspired terminal layout**, not a native TUI screen capture. Captions, file summaries, stage markers, syntax colors, and URL highlights are editorial. Displayed code, test lines, and quoted decision text are genuine excerpts. Long output and waits are shortened; file paths are relative to the task workspace. The final input/output shot is actual post-run execution, explicitly labeled as such. It is not part of Critic's recorded commands.
+This is a **scrolling CLI event-transcript replay**, not a native TUI screen capture. The approved presentation follows the earlier pi demo's transcript format, with a subtle dark-navy gradient, neutral tool panels, restrained diff/success colors, purple Critic accents, and a higher-contrast status area. Messages, patch excerpts, commands, test results, and the Critic review appear in chronological order; there are no presentation slides or invented agent actions. Captions, role badges, omission markers, new-line highlights, and status labels are editorial.
+
+Displayed source text and decision values come from the recorded run. Markdown is rendered, long paths are shortened explicitly, and long output and waits are condensed. The initial workspace-search exit status is retained. The final CLI examples are actual post-run execution, explicitly labeled as separate from agent behavior. Presentation revisions reuse this one recording and make no additional provider calls.
 
 The selected recording used **13 requests, all HTTP 200**: 9 Actor and 4 Critic. Wall time was **48.07 seconds**. Arena reported **$0.006945355** in `usage.cost`; this is API-reported usage, not independently audited billing. The external harness transparently records stdio and provider traffic and enforces request/time bounds; it does not supply model decisions or change plugin permissions. Both sessions use `gpt-6-luna`, with no fallback or subagents.
 
