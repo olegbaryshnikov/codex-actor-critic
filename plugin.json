@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "actor-critic",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Actor implementation plus a persistent, separate Codex Critic review loop.",
   "extensions": {
     "com.openai": {

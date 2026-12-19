@@ -253,7 +253,7 @@ export function reviewWithCodex(request) {
       id: 1,
       method: "initialize",
       params: {
-        clientInfo: { name: "actor-critic", version: "0.2.0" },
+        clientInfo: { name: "actor-critic", version: "0.1.0" },
         capabilities: { experimentalApi: false },
       },
     });
