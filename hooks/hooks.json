@@ -1,27 +1,27 @@
 {
-  "hooks": {
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/actor-critic-hook.mjs\" prompt",
-            "statusMessage": "Preparing Actor-Critic task"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/actor-critic-hook.mjs\" stop",
-            "statusMessage": "Critic reviewing Actor result",
-            "timeout": 600
-          }
-        ]
-      }
-    ]
-  }
+	"hooks": {
+		"UserPromptSubmit": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node \"${PLUGIN_ROOT}/src/prompt-hook.ts\"",
+						"timeout": 10
+					}
+				]
+			}
+		],
+		"Stop": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node \"${PLUGIN_ROOT}/src/stop-hook.ts\"",
+						"statusMessage": "Critic is reviewing (live output: tail -f ~/.codex/actor-critic/critic.log)",
+						"timeout": 600
+					}
+				]
+			}
+		]
+	}
 }

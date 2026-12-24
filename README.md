@@ -52,21 +52,21 @@ Clarifications go only to the Critic by default. Private review notes are shown 
 
 Send each command as its own prompt. Control-only prompts are handled before they reach Actor.
 
-| Command                                | Purpose                                                            |
-| -------------------------------------- | ------------------------------------------------------------------ |
-| `$actor-critic status`                 | Show task status, decisions, review attempts, and limit            |
-| `$actor-critic on` / `off` / `reset`   | Enable new tasks, disable review, or reset the current task        |
-| `$actor-critic limit N`                | Set the review-attempt budget; default **10**, `0` means unlimited |
-| `$actor-critic clarify TEXT`           | Queue a private clarification for the next Critic review           |
-| `$actor-critic route critic\|actor`    | Choose the destination of explicit clarifications                  |
-| `$actor-critic model MODEL`            | Choose the Critic model; Actor keeps its session model             |
-| `$actor-critic actor-language LOCALE`  | Set the Actor language                                             |
-| `$actor-critic critic-language LOCALE` | Set the Critic language independently                              |
-| `$actor-critic followup user\|critique` | Choose the follow-up label                                      |
-| `$actor-critic display both\|actor` | Show Critic output inline (`both`) or hide it (`actor`)           |
-| `$actor-critic language-rules on\|off` | Explicit per-recipient language rules for both agents            |
-| `$actor-critic actor-prompt TEXT`      | Customize Actor instructions; `@/trusted/file.txt` loads a file    |
-| `$actor-critic critic-prompt TEXT`     | Customize Critic instructions; `@/trusted/file.txt` loads a file   |
+| Command                                 | Purpose                                                            |
+| --------------------------------------- | ------------------------------------------------------------------ |
+| `$actor-critic status`                  | Show task status, decisions, review attempts, and limit            |
+| `$actor-critic on` / `off` / `reset`    | Enable new tasks, disable review, or reset the current task        |
+| `$actor-critic limit N`                 | Set the review-attempt budget; default **10**, `0` means unlimited |
+| `$actor-critic clarify TEXT`            | Queue a private clarification for the next Critic review           |
+| `$actor-critic route critic\|actor`     | Choose the destination of explicit clarifications                  |
+| `$actor-critic model MODEL`             | Choose the Critic model; Actor keeps its session model             |
+| `$actor-critic actor-language LOCALE`   | Set the Actor language                                             |
+| `$actor-critic critic-language LOCALE`  | Set the Critic language independently                              |
+| `$actor-critic followup user\|critique` | Choose the follow-up label                                         |
+| `$actor-critic display both\|actor`     | Show Critic output inline (`both`) or hide it (`actor`)            |
+| `$actor-critic language-rules on\|off`  | Explicit per-recipient language rules for both agents              |
+| `$actor-critic actor-prompt TEXT`       | Customize Actor instructions; `@/trusted/file.txt` loads a file    |
+| `$actor-critic critic-prompt TEXT`      | Customize Critic instructions; `@/trusted/file.txt` loads a file   |
 
 Locales: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`.
 

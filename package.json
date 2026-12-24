@@ -1,20 +1,22 @@
 {
-  "name": "codex-actor-critic",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "test": "node --test",
-    "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
-    "format:check": "prettier --check .",
-    "format": "prettier --write ."
-  },
-  "devDependencies": {
-    "@openai/codex": "^0.179.0",
-    "@types/node": "^26.6.12",
-    "eslint": "^9.0.0",
-    "prettier": "^3.0.0",
-    "typescript": "^7.1.2"
-  }
+	"name": "codex-actor-critic",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --test \"test/*.spec.ts\"",
+		"lint": "biome check .",
+		"typecheck": "tsc",
+		"format": "biome check --write .",
+		"check": "npm run lint && npm run typecheck && npm test"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@openai/codex": "^0.179.0",
+		"@types/node": "^26.6.12",
+		"typescript": "^7.1.2"
+	},
+	"engines": {
+		"node": ">=22.18"
+	}
 }
