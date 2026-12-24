@@ -62,7 +62,9 @@ Send each command as its own prompt. Control-only prompts are handled before the
 | `$actor-critic model MODEL`            | Choose the Critic model; Actor keeps its session model             |
 | `$actor-critic actor-language LOCALE`  | Set the Actor language                                             |
 | `$actor-critic critic-language LOCALE` | Set the Critic language independently                              |
-| `$actor-critic framing user\|critique` | Choose the follow-up label                                         |
+| `$actor-critic followup user\|critique` | Choose the follow-up label                                      |
+| `$actor-critic display both\|actor` | Show Critic output inline (`both`) or hide it (`actor`)           |
+| `$actor-critic language-rules on\|off` | Explicit per-recipient language rules for both agents            |
 | `$actor-critic actor-prompt TEXT`      | Customize Actor instructions; `@/trusted/file.txt` loads a file    |
 | `$actor-critic critic-prompt TEXT`     | Customize Critic instructions; `@/trusted/file.txt` loads a file   |
 
@@ -103,6 +105,7 @@ Provider-free regressions exercise the **actual Codex process** against scripted
 
 - **Codex CLI is the target.** Desktop behavior and live cancellation have not been verified.
 - There is no interactive pre-review checkpoint or per-tool Critic allowlist in the tested integration.
+- `display critic` (Critic-only view) is not offered: Codex renders the Actor's own replies and hooks cannot hide them. Use `display actor` to hide Critic output.
 - Decisions use constrained JSON at the hook boundary, not native tools named `submit_followup` / `finish_task`.
 - The GIF shows one real Critic follow-up, Actor’s fix, same-thread Critic resume, and accepted finish. Live cancellation has not been verified.
 

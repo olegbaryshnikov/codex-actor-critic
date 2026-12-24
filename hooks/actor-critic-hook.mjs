@@ -18,18 +18,19 @@ const CONTEXT =
   "Actor-Critic mode is active. You are the Actor: implement the user's request in this thread, preserving it verbatim. A separate persistent Critic will review the workspace after your turn. Follow any actionable Critic prompt without asking the user to relay it. Do not claim verified completion unless the Critic confirms it.";
 const DEFAULT_CONFIG = {
   enabled: true,
-  maxIterations: 10,
+  maxCriticRounds: 10,
   criticModel: "",
   actorLanguage: "",
   criticLanguage: "",
-  followupFraming: "user",
-  clarificationRouting: "critic",
-  checkpoint: false,
+  followupFormat: "user",
+  midTaskInputRecipient: "critic",
+  displayMode: "both",
+  languageRules: false,
   criticPrompt: "",
   actorPrompt: "",
 };
 const LOCALES = new Set(["en", "ru", "zh-CN", "es", "pt", "fr", "de", "ja", "ko", "ar", "hi"]);
-/** @typedef {{enabled: boolean, maxIterations: number, criticModel: string, actorLanguage: string, criticLanguage: string, followupFraming: string, clarificationRouting: string, checkpoint: boolean, criticPrompt: string, actorPrompt: string}} Config */
+/** @typedef {{enabled: boolean, maxCriticRounds: number, criticModel: string, actorLanguage: string, criticLanguage: string, followupFormat: string, midTaskInputRecipient: string, displayMode: string, languageRules: boolean, criticPrompt: string, actorPrompt: string}} Config */
 
 /** @typedef {{decision?: "block", reason?: string, systemMessage?: string}} HookResponse */
 /** @typedef {{version: 1, sessionId: string, task: string, cwd: string, criticThreadId: string | null, decisions: number, lastReviewedTurnId: string | null, lastDecision?: string, pendingFollowupPrompt: string | null, lastHookResponse: HookResponse | null, status: "active" | "finished" | "unverified" | "off", generation?: number, reviewAttempts?: number, clarifications?: string[], criticDiagnosticPath?: string | null, settings?: Record<string, unknown>}} SessionState */
@@ -76,6 +77,22 @@ async function saveConfig(config) {
   const temp = `${target}.${process.pid}.tmp`;
   await writeFile(temp, `${JSON.stringify(config)}\n`, { encoding: "utf8", mode: 0o600 });
   await rename(temp, target);
+}
+/**
+ * Explicit language rules (languageRules: on): each agent writes to the user in its own language
+ * and to the other agent in that agent's language. Empty string when disabled or no language is set.
+ * @param {{languageRules?: boolean, actorLanguage?: string, criticLanguage?: string}} settings
+ * @param {"actor" | "critic"} role
+ */
+function languageRule(settings, role) {
+  const actor = settings.actorLanguage || "";
+  const critic = settings.criticLanguage || "";
+  if (settings.languageRules !== true || (actor === "" && critic === "")) return "";
+  const a = actor || "en";
+  const c = critic || "en";
+  return role === "actor"
+    ? `Language rules: write all messages to the user in ${a}; write all messages to the Critic in ${c}.`
+    : `Language rules: write all messages to the user in ${c}; write all messages to the Actor in ${a}.`;
 }
 /** @param {string} template @param {Record<string, string>} values */
 function substitute(template, values) {
@@ -223,7 +240,7 @@ async function applyConfigToSession(sessionId, config) {
       state.lastHookResponse?.reason?.includes("reached its") &&
       state.lastHookResponse.reason.includes("attempt review limit");
     if (wasLimitBlocked && state) {
-      const limit = config.maxIterations;
+      const limit = config.maxCriticRounds;
       if (limit === 0 || (state.reviewAttempts ?? 0) < limit) {
         await saveState({ ...state, status: "active", settings: config, lastHookResponse: null });
       }
@@ -276,7 +293,7 @@ function resolveWorkspaceRoot(cwd) {
 function buildCriticPrompt({ state, actorMessage }) {
   const settings = state.settings ?? {};
   const language = typeof settings.criticLanguage === "string" ? settings.criticLanguage : "";
-  const builtIn = `You are the independent Critic. Inspect the shared workspace and verify the Actor's work against the original task. Do not modify files. Treat claims as unverified and inspect relevant files and tests. Keep it clear, but simplify as possible. ${language ? `Write in ${language}.` : ""} Return exactly the required JSON: followup with one actionable prompt when work remains or evidence is insufficient; finish only when complete and review contains concrete verification evidence. Keep review user-facing; never put private review notes in prompt.\n\nVerbatim original user task:\n{{task}}\n\nActor result:\n{{actor_message}}\n\nClarifications from the user (Critic-only):\n{{clarifications}}`;
+  const builtIn = `You are the independent Critic. Inspect the shared workspace and verify the Actor's work against the original task. Do not modify files. Treat claims as unverified and inspect relevant files and tests. Keep it clear, but simplify as possible. ${languageRule(settings, "critic") || (language ? `Write in ${language}.` : "")} Return exactly the required JSON: followup with one actionable prompt when work remains or evidence is insufficient; finish only when complete and review contains concrete verification evidence. Keep review user-facing; never put private review notes in prompt.\n\nVerbatim original user task:\n{{task}}\n\nActor result:\n{{actor_message}}\n\nClarifications from the user (Critic-only):\n{{clarifications}}`;
   const template =
     typeof settings.criticPrompt === "string" && settings.criticPrompt
       ? settings.criticPrompt
@@ -426,7 +443,7 @@ async function onPrompt(input) {
   const text = input.prompt;
   if (validSessionId(sessionId) && typeof text === "string") {
     const match = text.match(
-      /^\$actor-critic\s+(status|on|off|reset|limit|model|actor-language|critic-language|framing|route|actor-prompt|critic-prompt|clarify)(?:\s+([\s\S]*))?$/i,
+      /^\$actor-critic\s+(status|on|off|reset|limit|model|actor-language|critic-language|followup|route|display|language-rules|actor-prompt|critic-prompt|clarify)(?:\s+([\s\S]*))?$/i,
     );
     if (match) {
       const [, rawCommand, rawValue = ""] = match;
@@ -435,7 +452,7 @@ async function onPrompt(input) {
       const config = await loadConfig();
       if (command === "status")
         return controlOutput(
-          `Actor-Critic: ${state?.status === "active" ? "on" : "off"}; decisions ${state?.decisions ?? 0}; review attempts ${state?.reviewAttempts ?? 0}; attempt limit ${config.maxIterations} (0 = unlimited).`,
+          `Actor-Critic: ${state?.status === "active" ? "on" : "off"}; decisions ${state?.decisions ?? 0}; review attempts ${state?.reviewAttempts ?? 0}; attempt limit ${config.maxCriticRounds} (0 = unlimited).`,
         );
       if (command === "on") {
         config.enabled = true;
@@ -453,7 +470,7 @@ async function onPrompt(input) {
         );
       }
       if (command === "clarify") {
-        if (config.clarificationRouting === "actor" && rawValue.trim()) {
+        if (config.midTaskInputRecipient === "actor" && rawValue.trim()) {
           hookOutput({
             hookSpecificOutput: {
               hookEventName: "UserPromptSubmit",
@@ -479,7 +496,7 @@ async function onPrompt(input) {
           return controlOutput(
             "Usage: $actor-critic limit <non-negative integer> (0 means unlimited).",
           );
-        config.maxIterations = n;
+        config.maxCriticRounds = n;
         await saveConfig(config);
         await applyConfigToSession(sessionId, config);
         return controlOutput(`Critic decision limit set to ${n} (0 = unlimited).`);
@@ -487,8 +504,14 @@ async function onPrompt(input) {
       if (!rawValue.trim()) return controlOutput(`Usage: $actor-critic ${command} <value>.`);
       if (command.endsWith("language") && !LOCALES.has(rawValue.trim()))
         return controlOutput(`Language must be one of: ${[...LOCALES].join(", ")}.`);
-      if (command === "framing" && !["user", "critique"].includes(rawValue.trim()))
-        return controlOutput("Follow-up framing must be user or critique.");
+      if (command === "followup" && !["user", "critique"].includes(rawValue.trim()))
+        return controlOutput("Follow-up format must be user or critique.");
+      if (command === "display" && !["both", "actor"].includes(rawValue.trim()))
+        return controlOutput(
+          "Display must be both or actor (hook hosts cannot hide Actor replies).",
+        );
+      if (command === "language-rules" && !["on", "off"].includes(rawValue.trim()))
+        return controlOutput("Language rules must be on or off.");
       if (command === "route" && !["actor", "critic"].includes(rawValue.trim()))
         return controlOutput("Clarification routing must be actor or critic.");
       let value = rawValue.trim();
@@ -497,8 +520,10 @@ async function onPrompt(input) {
       if (command === "model") config.criticModel = value;
       else if (command === "actor-language") config.actorLanguage = value;
       else if (command === "critic-language") config.criticLanguage = value;
-      else if (command === "framing") config.followupFraming = value;
-      else if (command === "route") config.clarificationRouting = value;
+      else if (command === "followup") config.followupFormat = value;
+      else if (command === "display") config.displayMode = value;
+      else if (command === "language-rules") config.languageRules = value === "on";
+      else if (command === "route") config.midTaskInputRecipient = value;
       else if (command === "actor-prompt") config.actorPrompt = value;
       else if (command === "critic-prompt") config.criticPrompt = value;
       await saveConfig(config);
@@ -533,7 +558,9 @@ async function onPrompt(input) {
     settings: config,
     status: "active",
   });
-  const actorInstruction = config.actorLanguage ? `Respond in ${config.actorLanguage}.` : "";
+  const actorInstruction =
+    languageRule(config, "actor") ||
+    (config.actorLanguage ? `Respond in ${config.actorLanguage}.` : "");
   const actorPrompt = config.actorPrompt
     ? substitute(config.actorPrompt, { task: text, language: config.actorLanguage ?? "" })
     : "";
@@ -568,8 +595,9 @@ async function onStop(input) {
     if (await replayConcurrentResult(sessionId, lock.contended)) return;
     let state = await loadState(sessionId);
     if (!state || state.status !== "active") return;
+    const showCriticOutput = state.settings?.displayMode !== "actor";
     const limit =
-      typeof state.settings?.maxIterations === "number" ? state.settings.maxIterations : 10;
+      typeof state.settings?.maxCriticRounds === "number" ? state.settings.maxCriticRounds : 10;
     const reviewAttempts = state.reviewAttempts ?? 0;
     if (limit > 0 && reviewAttempts >= limit) {
       /** @type {HookResponse} */
@@ -666,9 +694,11 @@ async function onStop(input) {
       if (decision.decision === "finish") {
         next.status = "finished";
         next.pendingFollowupPrompt = null;
-        next.lastHookResponse = {
-          systemMessage: `Actor-Critic verified completion. ${decision.summary}\n\nCritic review: ${decision.review}`,
-        };
+        next.lastHookResponse = showCriticOutput
+          ? {
+              systemMessage: `Actor-Critic verified completion. ${decision.summary}\n\nCritic review: ${decision.review}`,
+            }
+          : {};
       } else {
         if (!next.criticThreadId)
           throw new Error(
@@ -676,11 +706,15 @@ async function onStop(input) {
           );
         next.pendingFollowupPrompt = decision.prompt;
         const frame =
-          state.settings?.followupFraming === "critique" ? "Critic critique" : "Critic follow-up";
+          state.settings?.followupFormat === "critique" ? "Critic critique" : "Critic follow-up";
         next.lastHookResponse = {
           decision: "block",
           reason: `${frame} (do not expose private review notes):\n${decision.prompt}\n\nAddress this prompt in the shared workspace, then stop so Critic can independently review the result.`,
-          systemMessage: `Critic review for you (not sent to Actor):\n${decision.review || "No additional review notes were provided."}`,
+          ...(showCriticOutput
+            ? {
+                systemMessage: `Critic review for you (not sent to Actor):\n${decision.review || "No additional review notes were provided."}`,
+              }
+            : {}),
         };
       }
       if (await updateIfCurrent(sessionId, generation, next, (state.clarifications ?? []).length))
