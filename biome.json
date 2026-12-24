@@ -1,0 +1,14 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+	"vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+	"files": { "ignoreUnknown": true },
+	"formatter": { "indentStyle": "tab", "lineWidth": 100 },
+	"linter": {
+		"rules": {
+			"preset": "recommended",
+			"complexity": { "useLiteralKeys": "off" },
+			"correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" },
+			"style": { "useConst": "error", "useImportType": "error", "useNodejsImportProtocol": "error" }
+		}
+	}
+}

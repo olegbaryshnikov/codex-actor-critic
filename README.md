@@ -2,121 +2,129 @@
 
 **Codex builds. A separate Critic checks the work.**
 
-A separate, persistent Critic reads Actor’s files, runs checks, and sends fixes back automatically before accepting completion.
+A plugin for the Codex CLI. You describe a task and the **Actor**, your normal Codex thread, works
+on it. Then the **Critic**, a second thread that can only read the project, inspects the files, runs
+the checks and sends the Actor back to work until the task is really done.
 
-## See it in action
+![An English-speaking Actor builds a URL cleaner; the Russian-speaking Critic reruns six unit tests and the CLI smoke test, then finishes](docs/demos/codex-actor-critic-live.gif)
 
-![Real Codex run: English Actor builds a URL cleaner; Russian Critic finds missing stdout/stderr assertions, requests a fix, resumes review, and accepts the corrected result](docs/demos/codex-actor-critic-live.gif)
+_Real run · Actor EN / Critic RU · `show: "both"`. Chronological replay, not native UI; waits shortened and tool output excerpted._
 
-**Critic catches missing stdout/stderr checks. Actor fixes them. Critic reruns both test commands and accepts the result.**
+## How it works
 
-_Real run: **Actor EN / Critic RU**, `gpt-6-luna` via Arena. Condensed event replay; no translated messages or scripted decisions. [Recording details](docs/demos/README.md)._
+```mermaid
+flowchart LR
+    You -- task --> Actor
+    Actor -- result --> Critic
+    Critic -- follow-up --> Actor
+    Critic -- review, summary --> You
+    You -. notes .-> Critic
+```
 
-[Install](#install) · [Use it](#use-it) · [Controls](#controls) · [Configuration](#configuration) · [How it works](#how-it-works) · [Development](#development)
+- Both agents keep their own thread, so neither sees the other's thoughts.
+- The Critic ends every review with a decision: `submit_followup` (more work) or `finish_task` (done).
+- Its review notes are for you. The Actor only gets the follow-up.
 
 ## Install
 
-Requires **Node.js 20+** and Codex CLI with native plugin hooks. Tested with **Codex CLI 0.179.0**. Use your normal Codex model/provider configuration.
+You need Node.js 22.18 or newer and the Codex CLI (tested with 0.179.0).
 
 ```sh
-codex plugin marketplace add olegbaryshnikov/codex-actor-critic --ref feat/codex-actor-critic-review
+codex plugin marketplace add olegbaryshnikov/codex-actor-critic --ref main
 codex plugin add actor-critic@codex-actor-critic
 ```
 
-Start a new Codex session in your project. Open **`/hooks`**, review the Actor-Critic **UserPromptSubmit** and **Stop** hooks, and trust them. Both must be trusted for automatic review. After a plugin update, approve changed hooks again.
+Start Codex, open `/hooks` and trust both hooks of Actor-Critic. Codex asks again after an update.
 
-This preview installs from the PR branch; after merging, use `--ref main`. While the repository is private, Git must have access. No `npm install` or build step is needed. For a local checkout, replace the marketplace source with its absolute path.
-
-## Use it
+## Use
 
 Start a task with `$actor-critic`:
 
 ```text
-$actor-critic Add a URL cleaner CLI. Remove tracking parameters, preserve
-other query parameters and fragments, and cover the behavior with tests.
+$actor-critic Add a URL cleaner CLI that removes tracking parameters. Cover it with tests.
 ```
 
-1. **Actor edits files** in your current Codex thread.
-2. **Critic reads the same files and runs checks** in its own persistent, read-only thread.
-3. **Actor receives fixes automatically.** Critic reviews the changes again; you receive its review when it accepts completion.
+|                                    |                                                         |
+| ---------------------------------- | ------------------------------------------------------- |
+| `$actor-critic <task>`             | Starts a task, or replaces the running one              |
+| `$critic <note>`                   | Sends a note to the Critic only                         |
+| `$actor-critic status`             | Shows all settings and the state of the loop            |
+| `$actor-critic <setting> <value>`  | Changes a setting for this session, `default` undoes it |
+| `$actor-critic on`, `off`, `reset` | Switches the Critic, or starts over with a fresh one    |
 
-Add a clarification without interrupting the Actor's context:
+Everything else you type goes to the Actor as usual.
 
-```text
-$actor-critic clarify Keep duplicate query parameters in their original order.
+### See what the Critic is doing
+
+Codex shows the output of a hook only when it is finished. To watch the Critic live, open a second
+terminal:
+
+```sh
+tail -f ~/.codex/actor-critic/critic.log
 ```
 
-Clarifications go only to the Critic by default. Private review notes are shown to you, not included in the Actor's continuation. Use `$actor-critic status` to inspect the task, or `$actor-critic off` to stop the review workflow.
+The log contains everything the Critic writes and runs, including retries and errors. When the review
+is done, the same lines appear in Codex together with the result. Set `show` to `actor` if you do not
+want to see them there.
 
-## Controls
+## Settings
 
-Send each command as its own prompt. Control-only prompts are handled before they reach Actor.
+Put them in `~/.codex/actor-critic/config.json` (or in `$CODEX_HOME/actor-critic/`):
 
-| Command                                | Purpose                                                            |
-| -------------------------------------- | ------------------------------------------------------------------ |
-| `$actor-critic status`                 | Show task status, decisions, review attempts, and limit            |
-| `$actor-critic on` / `off` / `reset`   | Enable new tasks, disable review, or reset the current task        |
-| `$actor-critic limit N`                | Set the review-attempt budget; default **10**, `0` means unlimited |
-| `$actor-critic clarify TEXT`           | Queue a private clarification for the next Critic review           |
-| `$actor-critic route critic\|actor`    | Choose the destination of explicit clarifications                  |
-| `$actor-critic model MODEL`            | Choose the Critic model; Actor keeps its session model             |
-| `$actor-critic actor-language LOCALE`  | Set the Actor language                                             |
-| `$actor-critic critic-language LOCALE` | Set the Critic language independently                              |
-| `$actor-critic framing user\|critique` | Choose the follow-up label                                         |
-| `$actor-critic actor-prompt TEXT`      | Customize Actor instructions; `@/trusted/file.txt` loads a file    |
-| `$actor-critic critic-prompt TEXT`     | Customize Critic instructions; `@/trusted/file.txt` loads a file   |
+```json
+{
+	"show": "both",
+	"maxRounds": 5,
+	"criticThinking": "high"
+}
+```
 
-Locales: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`.
+| Setting          | Default      |                                                                                                                  |
+| ---------------- | ------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `enabled`        | `true`       | Turns the Critic on or off.                                                                                      |
+| `show`           | `"both"`     | Whose output you see: `"both"` or `"actor"`.                                                                     |
+| `maxRounds`      | `10`         | How many follow-ups the Critic may send per task. `0` means no limit.                                            |
+| `followupAs`     | `"user"`     | How a follow-up reaches the Actor: `"user"`, as plain text, or `"critique"`, marked as another agent's critique. |
+| `actorLanguage`  | not set      | Language of the Actor, for example `"ru"`.                                                                       |
+| `criticLanguage` | not set      | Language of the Critic.                                                                                          |
+| `bilingual`      | `false`      | Tells each agent which language to use for whom, see below.                                                      |
+| `criticModel`    | your model   | Any model your Codex can use.                                                                                    |
+| `criticThinking` | your setting | Reasoning effort, for example `"high"`.                                                                          |
+| `prompts`        | built-in     | [Your own prompts](docs/prompts.md)                                                                              |
 
-Every Critic subprocess launch consumes a review attempt, including a review that does not acknowledge queued clarifications. Raising an exhausted limit resumes the same task; it does not reactivate an off/cancelled task. Off/reset invalidate in-flight generations so late results cannot continue a cancelled task.
+The same names work in the session: `$actor-critic maxRounds 5`. The variables `ACTOR_CRITIC_MODEL`
+and `ACTOR_CRITIC_MAX_ROUNDS` override the file.
 
-## Configuration
+### Two languages
 
-Controls persist settings in `~/.codex/actor-critic/config.json`, or under `$CODEX_HOME/actor-critic/` when using a custom profile. Task state and the Actor–Critic thread association live there too. State files use owner-only permissions.
+With `actorLanguage` and `criticLanguage` each agent works in its own language. Add `bilingual` to
+make the rules explicit in both prompts. For example, with
 
-By default, the Critic uses Codex's configured model. `$actor-critic model MODEL` selects another; `CODEX_ACTOR_CRITIC_CRITIC_MODEL` supplies an environment default when no model is configured in the plugin.
+```json
+{ "actorLanguage": "en", "criticLanguage": "ru", "bilingual": true, "followupAs": "critique" }
+```
 
-Prompt templates use dependency-free, **single-pass** `{{placeholder}}` substitution:
+the Critic writes to you in Russian and to the Actor only in English, and the Actor writes to you in
+English and to the Critic only in Russian. `"critique"` helps here, because otherwise the Actor
+cannot tell the Critic's messages from yours.
 
-- Actor: `{{task}}`, `{{language}}`.
-- Critic: `{{task}}`, `{{actor_message}}`, `{{language}}`, `{{clarifications}}`.
+Languages: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`.
 
-Inserted values stay verbatim and are not expanded again. Unknown placeholders become empty. Prompt files are trusted UTF-8 input. Items in the private clarification queue are delivered even if a custom Critic template omits their placeholder; they are retained until the structured decision acknowledges them.
+## Good to know
 
-## How it works
-
-Trusted native hooks capture the task and review each Actor stop. The Critic runs in a separate `codex app-server` process over stdio, resumes its own thread, and returns a schema-constrained **follow-up** or **finish** decision. Only a valid accepted finish records completion; CLI failures, timeouts, and invalid output remain unverified. The Critic is instructed to verify every acceptance criterion and use an equivalent read-only check or request follow-up when a required check is blocked—not waive it or weaken the tests. A review decision is not a guarantee of correctness.
-
-The Critic uses **read-only sandboxing** and noninteractive approval policy. Checks that need filesystem writes may not run. Hooks themselves are trusted local commands that can run outside the sandbox: review their source before approval and keep credentials out of project files.
-
-### Integration and compatibility
-
-The Critic uses the public App Server methods `thread/start`, `thread/resume`, and `turn/start`, with **`experimentalApi: false`**. Read-only/no-network sandboxing and `approvalPolicy: "never"` are explicit request fields; the returned thread permissions are checked before starting a review. Prompts travel over stdio, decisions use `outputSchema`, and thread ids come from API responses. Unexpected requests for approval or user input fail closed. Off/reset interrupt an active review and invalidate late results; timeouts also interrupt and clean up the child process.
-
-There are **no generic `--config` overrides, generated user profiles, copied Codex homes, private transcript parsing, or temporary decision files** in the review transport. Existing Critic threads created by `codex exec` can be resumed through the new adapter. The plugin uses only the root portable `plugin.json` manifest and native command hooks; no legacy compatibility manifest or `plugin_hooks` flag is needed. Your Codex configuration and authentication remain in their normal location.
-
-Tested with **Codex CLI 0.179.0**. Its help still labels the App Server command experimental; the documented stable API surface is selected by disabling experimental capabilities. This is not a promise of compatibility with every future Codex release. See the [App Server protocol](https://developers.openai.com/codex/app-server) and [plugin packaging](https://developers.openai.com/plugins/build/plugins).
-
-Provider-free regressions exercise the **actual Codex process** against scripted loopback Responses endpoints: initial review, process-restart resume, migration from an exec thread, a 140 KB verbatim task, write/escalation rejection over permissive user/project configuration, and cancellation/timeout of a pending turn. Separate scripted protocol tests cover invalid output, errors, interactive requests, and incomplete turns. These tests verify integration behavior, not model judgment. The GIF records a real run of the App Server adapter with the stricter completion instructions; both sessions run the complete demo checks.
-
-### Current boundaries
-
-- **Codex CLI is the target.** Desktop behavior and live cancellation have not been verified.
-- There is no interactive pre-review checkpoint or per-tool Critic allowlist in the tested integration.
-- Decisions use constrained JSON at the hook boundary, not native tools named `submit_followup` / `finish_task`.
-- The GIF shows one real Critic follow-up, Actor’s fix, same-thread Critic resume, and accepted finish. Live cancellation has not been verified.
+- The Critic always runs read-only and without network access, whatever your own Codex settings
+  allow. Checks that need to write files may therefore not run.
+- Codex plugins cannot hide the Actor's output, ask you a question or change your prompt. So
+  `show: "critic"`, `askBeforeReview` and `criticFirst` of the other versions do not exist here.
+- One review can take up to 10 minutes.
 
 ## Development
 
-Clone the repository, then install development dependencies and enable the local checks:
-
 ```sh
-npm ci
-git config core.hooksPath .githooks
-npm test
-npm run lint
-npm run typecheck
-npm run format:check
+npm install
+npm run check   # lint, types and tests, including the real Codex with a scripted local API
 ```
 
-The suite includes scripted lifecycle tests, actual Codex App Server integration, and native hook discovery from an installed plugin. These checks make no model-provider calls. The plugin has **no runtime npm dependencies**.
+`src/core` is shared with the [pi](https://github.com/olegbaryshnikov/pi-actor-critic) and
+[Claude Code](https://github.com/olegbaryshnikov/claude-code-actor-critic) versions, `src/loop.ts`
+and `src/state.ts` with Claude Code. Keep files with the same name identical.
