@@ -45,6 +45,17 @@ describe("the loop", () => {
 		assert.equal(session.calls("thread/resume")[0]?.["threadId"], "critic-1");
 	});
 
+	it("does not intercept $critic-note or $critic: as the $critic <note> command", () => {
+		const session = open();
+		assert.deepEqual(session.prompt("$critic-note please keep the hyphen."), {});
+		assert.deepEqual(session.prompt("$critic: please keep the colon."), {});
+		assert.deepEqual(session.stop("Done."), {});
+		assert.deepEqual(session.prompt("$critic please check this."), {
+			decision: "block",
+			reason: "Usage: $critic <note>, while a task is running.",
+		});
+	});
+
 	it("reviews only tasks that were started with $actor-critic", () => {
 		const session = open();
 		assert.deepEqual(session.prompt("Add clamp()."), {});
