@@ -218,3 +218,11 @@ describe("settings", () => {
 		);
 	});
 });
+
+it("uses configured prompts.actorInitial in Actor task context", () => {
+	const session = open({
+		prompts: { actorInitial: "[ACTOR TASK] {{task}} :: {{languageInstruction}}" },
+	});
+	const response = session.prompt("$actor-critic Build it.");
+	assert.match(JSON.stringify(response["hookSpecificOutput"]), /\[ACTOR TASK\] Build it\./);
+});

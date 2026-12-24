@@ -1,7 +1,7 @@
 /** UserPromptSubmit hook: `$actor-critic <task>` starts a task; commands and notes are handled here. */
 import { loadSettings, SESSION_SETTINGS } from "./config.ts";
 import { isBlank, messageOf } from "./core/decision.ts";
-import { resolvePrompts } from "./core/prompts.ts";
+import { actorPrompt, resolvePrompts } from "./core/prompts.ts";
 import type { Store } from "./core/store.ts";
 import { runCommand } from "./loop.ts";
 import { createTask, openState, readInput, type State } from "./state.ts";
@@ -44,7 +44,8 @@ function startTask(store: Store<State>, request: string): unknown {
 		}
 		state.task = createTask(request);
 		state.notes = [];
-		const context = [ACTOR_ROLE, resolvePrompts(settings).actorLanguage];
+		const prompts = resolvePrompts(settings);
+		const context = [ACTOR_ROLE, actorPrompt(prompts, request)];
 		const additionalContext = context.filter((text) => text !== "").join("\n\n");
 		return {
 			hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext },
