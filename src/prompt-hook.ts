@@ -38,7 +38,7 @@ function addNote(store: Store<State>, note: string): unknown {
 
 function startTask(store: Store<State>, request: string): unknown {
 	return store.update((state) => {
-		const { settings } = loadSettings(state.changes);
+		const { settings, problems } = loadSettings(state.changes);
 		if (!settings.enabled) {
 			return undefined;
 		}
@@ -46,7 +46,10 @@ function startTask(store: Store<State>, request: string): unknown {
 		state.notes = [];
 		const context = [ACTOR_ROLE, resolvePrompts(settings).actorLanguage];
 		const additionalContext = context.filter((text) => text !== "").join("\n\n");
-		return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } };
+		return {
+			hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext },
+			...(problems.length === 0 ? {} : { systemMessage: problems.join("\n") }),
+		};
 	});
 }
 

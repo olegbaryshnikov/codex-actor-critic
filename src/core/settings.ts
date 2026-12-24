@@ -37,6 +37,8 @@ const RENAMED: Readonly<Record<string, string>> = {
 	criticReviewCheckpoint: "askBeforeReview",
 	maxIterations: "maxRounds",
 	criticThinkingLevel: "criticThinking",
+	actorPrompt: "prompts.actorInitial",
+	criticPrompt: "prompts.criticInitialReview",
 };
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
