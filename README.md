@@ -6,7 +6,7 @@ A plugin for the Codex CLI. You describe a task and the **Actor**, your normal C
 on it. Then the **Critic**, a second thread that can only read the project, inspects the files, runs
 the checks and sends the Actor back to work until the task is really done.
 
-![Critic starts in Russian, hands off in English, then independently checks two Actor stages](docs/demos/codex-actor-critic-live.gif)
+![The user task appears first; the Russian-speaking Critic guides and verifies two English-speaking Actor stages](docs/demos/codex-actor-critic-live.gif)
 
 _Real run · `criticFirst: true` · Actor EN / Critic RU · `bilingual: true` · `show: "both"`. [Demo notes](docs/demos/README.md). Chronological replay, not native UI; waits removed and excerpts marked._
 
