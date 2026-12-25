@@ -119,8 +119,10 @@ Languages: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`.
 - Codex's `UserPromptSubmit` hook adds context; it does not replace the submitted prompt. With
   `criticFirst: true`, the Critic runs synchronously before the Actor's first model request and its
   actionable formulation is added alongside the original request. The original remains visible and
-  authoritative; the formulation cannot override it. This is additive-context behavior, not exact
-  prompt-replacement parity with the Pi and Claude Code integrations.
+  authoritative; the formulation cannot override it. If the Critic finishes planning without
+  proposing work, the plugin reports a successful no-work result and does not start the Actor. This
+  is additive-context behavior, not exact prompt-replacement parity with the Pi and Claude Code
+  integrations.
 - The `UserPromptSubmit` hook has no user-facing review field. Formulation review notes are kept out
   of Actor context and remain in the Critic log; they are not emitted as hook context.
 - One review can take up to 10 minutes.

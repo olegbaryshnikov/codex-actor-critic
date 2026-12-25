@@ -55,6 +55,9 @@ async function startTask(store: Store<State>, input: HookInput, request: string)
 	let actorTask = request;
 	if (settings.criticFirst) {
 		const plan = await formulate(store, task, settings, input, request);
+		if (plan.noWork !== undefined) {
+			return reply(`The Critic determined that no Actor work is needed. ${plan.noWork}`);
+		}
 		if (plan.prompt === undefined) {
 			return reply(
 				`The Critic could not formulate a task; the Actor was not started. ${plan.error ?? ""}`,

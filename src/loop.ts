@@ -33,11 +33,18 @@ const MAX_NOTE_PASSES = 4;
 const TIME_LIMIT_MS = 590_000;
 
 /** Aborts when the task is cancelled or replaced, when time is up, or when the hook is killed. */
-function watchTask(store: Store<State>, task: Task): { signal: AbortSignal; close: () => void } {
+export function watchTask(
+	store: Store<State>,
+	task: Task,
+): { signal: AbortSignal; close: () => void } {
 	const controller = new AbortController();
 	const abort = () => controller.abort();
 	const cancel = () => {
-		store.update((state) => endTask(state));
+		store.update((state) => {
+			if (state.task?.id === task.id) {
+				endTask(state);
+			}
+		});
 		abort();
 	};
 	const timer = setTimeout(abort, TIME_LIMIT_MS);
@@ -123,6 +130,7 @@ export async function consult(consultation: Consultation): Promise<Decision | un
 export interface Formulation {
 	readonly prompt?: string;
 	readonly review?: string;
+	readonly noWork?: string;
 	readonly error?: string;
 }
 
@@ -146,6 +154,10 @@ export async function formulate(
 		prompt: planPrompt(prompts, query, isFirst),
 		feed,
 	});
+	if (decision?.kind === "finished") {
+		// consult has already recorded `finished` and cleared the task. Keep the hook outcome aligned.
+		return { noWork: decision.summary || "The Critic sees nothing to do." };
+	}
 	if (decision?.kind !== "followup") {
 		store.update((state) => {
 			if (state.task?.id === task.id) {
@@ -160,9 +172,7 @@ export async function formulate(
 			error:
 				decision?.kind === "failed"
 					? decision.reason
-					: decision?.kind === "finished"
-						? decision.summary || "The Critic sees nothing to do."
-						: "Critic formulation was cancelled or replaced; the Actor was not started.",
+					: "Critic formulation was cancelled or replaced; the Actor was not started.",
 		};
 	}
 	if (decision.review !== "") {

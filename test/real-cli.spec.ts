@@ -1,6 +1,7 @@
 /** Runs the installed plugin with the real Codex CLI. A scripted local API replaces the model. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -163,6 +164,67 @@ wire_api = "responses"
 		readFileSync(join(home, "actor-critic", "critic.log"), "utf8"),
 		/✓ shell .*echo checked/,
 	);
+});
+
+it("records finish_task during native criticFirst as a successful no-work outcome", {
+	timeout: 60_000,
+}, async () => {
+	const directory = makeDirectory();
+	const home = join(directory, "home");
+	const workspace = join(directory, "workspace");
+	mkdirSync(home);
+	mkdirSync(workspace);
+	const requests: ApiRequest[] = [];
+	const server = createServer(async (request, response) => {
+		const chunks: Buffer[] = [];
+		for await (const chunk of request) chunks.push(chunk as Buffer);
+		requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as ApiRequest);
+		stream(response, decide("finish_task", { summary: "No work is needed." }));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const { port } = server.address() as AddressInfo;
+	try {
+		mkdirSync(join(home, "actor-critic"), { recursive: true });
+		writeFileSync(join(home, "actor-critic", "config.json"), JSON.stringify({ criticFirst: true }));
+		writeFileSync(
+			join(home, "config.toml"),
+			`model = "scripted"\nmodel_provider = "local"\n[model_providers.local]\nname = "Scripted local API"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\n`,
+		);
+		const sessionId = "finish-planning";
+		const child = spawn(process.execPath, [join(ROOT, "src", "prompt-hook.ts")], {
+			env: { ...process.env, HOME: directory, CODEX_HOME: home, ACTOR_CRITIC_CODEX_BIN: CODEX },
+		});
+		let stdout = "";
+		child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+		child.stdin.end(
+			JSON.stringify({
+				session_id: sessionId,
+				cwd: workspace,
+				prompt: "$actor-critic Check whether work is needed.",
+			}),
+		);
+		const [code] = await once(child, "close");
+		assert.equal(code, 0);
+		const hookOutput = JSON.parse(stdout) as Record<string, unknown>;
+		assert.equal(hookOutput["decision"], "block");
+		assert.match(String(hookOutput["reason"]), /no Actor work is needed\. No work is needed\./i);
+		assert.equal(requests.length, 1, "only the Critic made a provider request");
+		const statePath = join(
+			home,
+			"actor-critic",
+			"sessions",
+			`${createHash("sha256").update(sessionId).digest("hex")}.json`,
+		);
+		const state = JSON.parse(readFileSync(statePath, "utf8")) as {
+			task: unknown;
+			lastOutcome: string;
+		};
+		assert.equal(state.task, null);
+		assert.equal(state.lastOutcome, "finished");
+	} finally {
+		server.close();
+	}
 });
 
 it("installs as a plugin with both hooks, which still need the user's trust", {
