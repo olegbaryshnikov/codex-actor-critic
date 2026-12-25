@@ -74,6 +74,7 @@ Put them in `~/.codex/actor-critic/config.json` (or in `$CODEX_HOME/actor-critic
 ```json
 {
 	"show": "both",
+	"criticFirst": false,
 	"maxRounds": 5,
 	"criticThinking": "high"
 }
@@ -84,6 +85,7 @@ Put them in `~/.codex/actor-critic/config.json` (or in `$CODEX_HOME/actor-critic
 | `enabled`        | `true`       | Turns the Critic on or off.                                                                                      |
 | `show`           | `"both"`     | Whose output you see: `"both"` or `"actor"`.                                                                     |
 | `maxRounds`      | `10`         | How many follow-ups the Critic may send per task. `0` means no limit.                                            |
+| `criticFirst`    | `false`      | Ask the Critic to formulate the Actor's first task before the Actor starts.                                      |
 | `followupAs`     | `"user"`     | How a follow-up reaches the Actor: `"user"`, as plain text, or `"critique"`, marked as another agent's critique. |
 | `actorLanguage`  | not set      | Language of the Actor, for example `"ru"`.                                                                       |
 | `criticLanguage` | not set      | Language of the Critic.                                                                                          |
@@ -114,8 +116,15 @@ Languages: `en`, `ru`, `zh-CN`, `es`, `pt`, `fr`, `de`, `ja`, `ko`, `ar`, `hi`.
 
 - The Critic always runs read-only and without network access, whatever your own Codex settings
   allow. Checks that need to write files may therefore not run.
-- Codex plugins cannot hide the Actor's output, ask you a question or change your prompt. So
-  `show: "critic"`, `askBeforeReview` and `criticFirst` of the other versions do not exist here.
+- Codex's `UserPromptSubmit` hook adds context; it does not replace the submitted prompt. With
+  `criticFirst: true`, the Critic runs synchronously before the Actor's first model request and its
+  actionable formulation is added alongside the original request. The original remains visible and
+  authoritative; the formulation cannot override it. If the Critic finishes planning without
+  proposing work, the plugin reports a successful no-work result and does not start the Actor. This
+  is additive-context behavior, not exact prompt-replacement parity with the Pi and Claude Code
+  integrations.
+- The `UserPromptSubmit` hook has no user-facing review field. Formulation review notes are kept out
+  of Actor context and remain in the Critic log; they are not emitted as hook context.
 - One review can take up to 10 minutes.
 
 ## Development

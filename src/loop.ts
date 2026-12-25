@@ -1,4 +1,5 @@
 /** The review loop. The same in every hook-based port; `critic.ts` runs the host's own CLI. */
+import { spawnSync } from "node:child_process";
 import { watch } from "node:fs";
 import { dirname } from "node:path";
 import { loadSettings, SESSION_SETTINGS, type Settings } from "./config.ts";
@@ -10,13 +11,21 @@ import {
 	firstReviewPrompt,
 	notesPrompt,
 	type Prompts,
+	planPrompt,
 	resolvePrompts,
 	reviewPrompt,
 } from "./core/prompts.ts";
 import { describeValues, readCommand } from "./core/settings.ts";
 import type { Store } from "./core/store.ts";
 import { runCritic } from "./critic.ts";
+import { openLog } from "./live.ts";
 import { createState, endTask, type HookInput, openState, type State, type Task } from "./state.ts";
+
+/** Resolve the project root so formulation and later reviews share one Critic thread context. */
+export function workspaceRoot(cwd: string): string {
+	const git = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
+	return git.status === 0 ? git.stdout.trim() : cwd;
+}
 
 /** Extra Critic turns for notes that arrive while it reviews. Only a flood of input reaches this. */
 const MAX_NOTE_PASSES = 4;
@@ -24,11 +33,18 @@ const MAX_NOTE_PASSES = 4;
 const TIME_LIMIT_MS = 590_000;
 
 /** Aborts when the task is cancelled or replaced, when time is up, or when the hook is killed. */
-function watchTask(store: Store<State>, task: Task): { signal: AbortSignal; close: () => void } {
+export function watchTask(
+	store: Store<State>,
+	task: Task,
+): { signal: AbortSignal; close: () => void } {
 	const controller = new AbortController();
 	const abort = () => controller.abort();
 	const cancel = () => {
-		store.update((state) => endTask(state));
+		store.update((state) => {
+			if (state.task?.id === task.id) {
+				endTask(state);
+			}
+		});
 		abort();
 	};
 	const timer = setTimeout(abort, TIME_LIMIT_MS);
@@ -109,6 +125,71 @@ export async function consult(consultation: Consultation): Promise<Decision | un
 	} finally {
 		watcher.close();
 	}
+}
+
+export interface Formulation {
+	readonly prompt?: string;
+	readonly review?: string;
+	readonly noWork?: string;
+	readonly error?: string;
+}
+
+/** Runs the Critic before the Actor's first turn. Formulation is not a review round. */
+export async function formulate(
+	store: Store<State>,
+	task: Task,
+	settings: Settings,
+	input: HookInput,
+	query: string,
+): Promise<Formulation> {
+	const prompts = resolvePrompts(settings);
+	const isFirst = store.read().criticSession === "";
+	const feed = openLog(workspaceRoot(input.cwd));
+	feed.notice("Critic is formulating the Actor's task.");
+	const decision = await consult({
+		store,
+		task,
+		settings,
+		cwd: workspaceRoot(input.cwd),
+		prompt: planPrompt(prompts, query, isFirst),
+		feed,
+	});
+	if (decision?.kind === "finished") {
+		// consult has already recorded `finished` and cleared the task. Keep the hook outcome aligned.
+		return { noWork: decision.summary || "The Critic sees nothing to do." };
+	}
+	if (decision?.kind !== "followup") {
+		store.update((state) => {
+			if (state.task?.id === task.id) {
+				endTask(
+					state,
+					decision?.kind === "failed" ? "failed" : "formulation_failed",
+					decision?.kind === "failed" ? decision.reason : "No valid formulation was returned.",
+				);
+			}
+		});
+		return {
+			error:
+				decision?.kind === "failed"
+					? decision.reason
+					: "Critic formulation was cancelled or replaced; the Actor was not started.",
+		};
+	}
+	if (decision.review !== "") {
+		feed.text(decision.review);
+	}
+	const current = store.update((state) => {
+		if (state.task?.id !== task.id) {
+			return false;
+		}
+		// The initial formulation does not consume maxRounds. The original request remains in the
+		// user message; the Critic thread has already recorded it and will continue on review.
+		state.task = { ...state.task, request: "", round: 0, isPlanned: false, reviewer: 0 };
+		return true;
+	});
+	return current
+		? { prompt: decision.prompt, review: decision.review }
+		: { error: "Critic formulation was replaced; the Actor was not started." };
 }
 
 /** Hook output: `reason` sends the Actor back to work, `systemMessage` is shown to the user. */

@@ -6,7 +6,7 @@
 					{
 						"type": "command",
 						"command": "node \"${PLUGIN_ROOT}/src/prompt-hook.ts\"",
-						"timeout": 10
+						"timeout": 600
 					}
 				]
 			}

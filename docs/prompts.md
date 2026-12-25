@@ -18,13 +18,15 @@ disappears together with the blank lines around it. Unknown names and placeholde
 
 ## Whole messages
 
-| Name                  | Sent to | When                                    | Placeholders                                                             |
-| --------------------- | ------- | --------------------------------------- | ------------------------------------------------------------------------ |
-| `actorInitial`        | Actor   | first message                           | `task`, `languageInstruction`                                            |
-| `criticInitialReview` | Critic  | first review                            | `task`, `clarifications`, `output`, instructions¹, `languageInstruction` |
-| `criticReview`        | Critic  | every later review                      | `clarifications`, `output`                                               |
-| `clarification`       | Critic  | your notes                              | `clarifications`                                                         |
-| `critique`            | Actor   | follow-up with `followupAs: "critique"` | `followup`                                                               |
+| Name                  | Sent to | When                                                   | Placeholders                                                             |
+| --------------------- | ------- | ------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `actorInitial`        | Actor   | first message (including a `criticFirst` formulation)  | `task`, `languageInstruction`                                            |
+| `formulateInitial`    | Critic  | before the Actor's first turn when `criticFirst` is on | `task`, `query`, instructions¹, `languageInstruction`                    |
+| `formulateFollowup`   | Critic  | later formulations in the same Critic thread           | `task`, `query`                                                          |
+| `criticInitialReview` | Critic  | first review                                           | `task`, `clarifications`, `output`, instructions¹, `languageInstruction` |
+| `criticReview`        | Critic  | every later review                                     | `clarifications`, `output`                                               |
+| `clarification`       | Critic  | your notes                                             | `clarifications`                                                         |
+| `critique`            | Actor   | follow-up with `followupAs: "critique"`                | `followup`                                                               |
 
 ¹ `handoffInstruction`, `completionInstruction`, `clarityInstruction`
 
