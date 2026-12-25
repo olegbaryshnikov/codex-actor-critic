@@ -21,6 +21,7 @@ tell you. Needs Node.js 22.18, because the hooks are TypeScript now.
 
 ### Added
 
+- `criticFirst`: synchronously formulate the Actor's initial task in `UserPromptSubmit` and pass it as additional context. Codex does not support replacing the submitted prompt, so the original request remains visible and authoritative.
 - Live log of everything the Critic writes and runs, and the same lines in the result.
 - `show`: hide the Critic's output in Codex.
 - `bilingual`: explicit language rules for both agents. The Critic's prompts now exist in 11 languages.

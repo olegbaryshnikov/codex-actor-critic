@@ -26,6 +26,7 @@ export const SESSION_SETTINGS = {
 	enabled: flag(true, "Run the Critic after the Actor"),
 	show: choice(["both", "actor"], "both", "Whose output to show"),
 	maxRounds: wholeNumber(10, "Critic follow-ups per task, 0 = no limit"),
+	criticFirst: flag(false, "Critic turns your request into the Actor's first task"),
 	followupAs: choice(["user", "critique"], "user", "How a Critic follow-up reaches the Actor"),
 	actorLanguage: language("Actor language"),
 	criticLanguage: language("Critic language"),

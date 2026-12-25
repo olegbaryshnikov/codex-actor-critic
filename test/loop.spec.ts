@@ -23,6 +23,67 @@ const ACCEPT: CriticTurn = { answer: { decision: "finish_task", summary: "Verifi
 const WORK = "✓ shell npm test";
 
 describe("the loop", () => {
+	it("plans before the Actor, keeps the original request authoritative, and resumes the same Critic thread", () => {
+		const session = open({ criticFirst: true, show: "both" });
+		session.critic(
+			{
+				answer: {
+					decision: "submit_followup",
+					prompt: "Implement the requested clamp.",
+					review: "PRIVATE REVIEW NOTE",
+				},
+			},
+			ACCEPT,
+		);
+		const submitted = session.prompt("$actor-critic Add clamp().");
+		const output = JSON.stringify(submitted);
+		assert.match(output, /Implement the requested clamp/);
+		assert.match(output, /original user request remains visible and authoritative/i);
+		assert.doesNotMatch(output, /PRIVATE REVIEW NOTE/);
+		assert.doesNotMatch(String(submitted["systemMessage"]), /PRIVATE REVIEW NOTE/);
+		assert.match(session.log(), /PRIVATE REVIEW NOTE/);
+		assert.match(session.prompts()[0] ?? "", /# Запрос пользователя|# User query/);
+		assert.equal(session.calls("thread/start").length, 1);
+		assert.deepEqual(session.stop("Implemented."), { systemMessage: `${WORK}\n\nVerified.` });
+		assert.equal(session.calls("thread/resume")[0]?.["threadId"], "critic-1");
+		assert.equal(session.calls("turn/start").length, 2);
+	});
+
+	it("fails closed when formulation finishes without an Actor task", () => {
+		const session = open({ criticFirst: true });
+		session.critic({ answer: { decision: "finish_task", summary: "No work." } });
+		const response = session.prompt("$actor-critic Add clamp().");
+		assert.equal(response["decision"], "block");
+		assert.doesNotMatch(JSON.stringify(response), /hookSpecificOutput/);
+		assert.equal(session.calls("turn/start").length, 1);
+	});
+
+	it("fails closed on Critic errors, cancellation, and malformed decisions", () => {
+		for (const turn of [
+			{ error: "provider unavailable" },
+			{ status: "interrupted" as const },
+			{ answer: "not a handoff" },
+		]) {
+			const session = open({ criticFirst: true });
+			session.critic(turn);
+			const response = session.prompt("$actor-critic Do the work.");
+			assert.equal(response["decision"], "block");
+			assert.equal(session.calls("turn/start").length, 1);
+			assert.match(session.command("status"), /task: none/);
+			session.close();
+		}
+	});
+
+	it("uses custom formulation prompts", () => {
+		const session = open({
+			criticFirst: true,
+			prompts: { formulateInitial: "CUSTOM FORMULATION: {{task}}" },
+		});
+		session.critic({ answer: { decision: "submit_followup", prompt: "Do it." } });
+		session.prompt("$actor-critic Keep the behavior.");
+		assert.match(session.prompts()[0] ?? "", /^CUSTOM FORMULATION: Keep the behavior\./);
+	});
+
 	it("sends the Actor back to work until the Critic accepts", () => {
 		const session = open();
 		session.critic(FIX, ACCEPT);

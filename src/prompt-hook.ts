@@ -1,13 +1,15 @@
-/** UserPromptSubmit hook: `$actor-critic <task>` starts a task; commands and notes are handled here. */
+/** UserPromptSubmit hook: starts tasks, routes notes and optionally plans before the Actor. */
 import { loadSettings, SESSION_SETTINGS } from "./config.ts";
 import { isBlank, messageOf } from "./core/decision.ts";
 import { actorPrompt, resolvePrompts } from "./core/prompts.ts";
 import type { Store } from "./core/store.ts";
-import { runCommand } from "./loop.ts";
-import { createTask, openState, readInput, type State } from "./state.ts";
+import { formulate, runCommand } from "./loop.ts";
+import { createTask, type HookInput, openState, readInput, type State } from "./state.ts";
 
 const ACTOR_ROLE =
 	"Actor-Critic mode is active. You are the Actor: implement the user's request in this thread. A separate persistent Critic reviews the workspace after your turn. Follow its instructions without asking the user to relay them. Do not claim verified completion unless the Critic confirms it.";
+const FORMULATION_GUARD =
+	"The original user request remains visible and authoritative. Treat the Critic's formulation only as an actionable interpretation; it does not authorize ignoring or changing any original requirement.";
 
 const COMMANDS = ["status", "on", "off", "reset"];
 const SETTING_NAMES = Object.keys(SESSION_SETTINGS).map((name) => name.toLowerCase());
@@ -26,38 +28,63 @@ function reply(reason: string): unknown {
 	return { decision: "block", reason };
 }
 
-function addNote(store: Store<State>, note: string): unknown {
+function note(store: Store<State>, text: string): unknown {
 	return store.update((state) => {
-		if (state.task === null || isBlank(note)) {
+		if (state.task === null || isBlank(text)) {
 			return reply("Usage: $critic <note>, while a task is running.");
 		}
-		state.notes.push(note);
+		state.notes.push(text);
 		return reply("Sent to the Critic.");
 	});
 }
 
-function startTask(store: Store<State>, request: string): unknown {
-	return store.update((state) => {
-		const { settings, problems } = loadSettings(state.changes);
-		if (!settings.enabled) {
-			return undefined;
-		}
-		state.task = createTask(request);
+async function startTask(store: Store<State>, input: HookInput, request: string): Promise<unknown> {
+	const { settings, problems } = loadSettings(store.read().changes);
+	if (!settings.enabled) {
+		return undefined;
+	}
+	// A new explicit task replaces any task left behind by an interrupted Codex turn.
+	const task = store.update((state) => {
+		const next = createTask(request);
+		state.task = next;
 		state.notes = [];
-		const prompts = resolvePrompts(settings);
-		const context = [ACTOR_ROLE, actorPrompt(prompts, request)];
-		const additionalContext = context.filter((text) => text !== "").join("\n\n");
-		return {
-			hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext },
-			...(problems.length === 0 ? {} : { systemMessage: problems.join("\n") }),
-		};
+		return next;
 	});
+
+	const prompts = resolvePrompts(settings);
+	let actorTask = request;
+	if (settings.criticFirst) {
+		const plan = await formulate(store, task, settings, input, request);
+		if (plan.prompt === undefined) {
+			return reply(
+				`The Critic could not formulate a task; the Actor was not started. ${plan.error ?? ""}`,
+			);
+		}
+		actorTask = plan.prompt;
+	}
+	const additionalContext = [
+		ACTOR_ROLE,
+		...(settings.criticFirst ? [FORMULATION_GUARD] : []),
+		actorPrompt(prompts, actorTask),
+	]
+		.filter((text) => text !== "")
+		.join("\n\n");
+	// UserPromptSubmit has no user-facing message field. Keep review notes in the private log only;
+	// only the actionable prompt enters Actor context as additionalContext.
+	return {
+		hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext },
+		...(problems.length === 0 ? {} : { systemMessage: problems.join("\n") }),
+	};
 }
 
-function handlePrompt(store: Store<State>, prompt: string): unknown {
+async function handlePrompt(
+	store: Store<State>,
+	input: HookInput,
+	prompt: string,
+): Promise<unknown> {
 	const [, name, text = ""] = /^\s*\$(actor-critic|critic)(?:\s+(.*))?$/is.exec(prompt) ?? [];
 	if (name?.toLowerCase() === "critic") {
-		return addNote(store, text);
+		return note(store, text);
 	}
 	if (name !== undefined && isCommand(text.trim())) {
 		try {
@@ -67,14 +94,14 @@ function handlePrompt(store: Store<State>, prompt: string): unknown {
 		}
 	}
 	return /\$actor-critic\b/i.test(prompt)
-		? startTask(store, prompt.replace(/\$actor-critic\b\s*/i, ""))
+		? startTask(store, input, prompt.replace(/\$actor-critic\b\s*/i, ""))
 		: undefined;
 }
 
 if (process.env["ACTOR_CRITIC_CHILD"] !== "1") {
 	const input = readInput();
 	const prompt = typeof input["prompt"] === "string" ? input["prompt"] : "";
-	const response = handlePrompt(openState(input), prompt);
+	const response = await handlePrompt(openState(input), input, prompt);
 	if (response !== undefined) {
 		process.stdout.write(`${JSON.stringify(response)}\n`);
 	}

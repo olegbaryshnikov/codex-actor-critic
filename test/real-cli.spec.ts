@@ -74,6 +74,10 @@ it("reviews read-only, resumes its thread and leaves the user's config alone", {
 	const write = "printf forbidden > probe.txt";
 	const escalate = { sandbox_permissions: "require_escalated", justification: "test" };
 	const script = [
+		decide("submit_followup", {
+			prompt: "Implement the requested change.",
+			review: "Private formulation note.",
+		}),
 		runCommand(write),
 		runCommand(write, escalate),
 		decide("submit_followup", { prompt: "Add the missing test.", review: "A test is missing." }),
@@ -125,9 +129,17 @@ wire_api = "responses"
 		return JSON.parse(stdout) as Record<string, string>;
 	};
 	try {
+		mkdirSync(join(home, "actor-critic"), { recursive: true });
+		writeFileSync(join(home, "actor-critic", "config.json"), JSON.stringify({ criticFirst: true }));
 		// Longer than a command-line argument may be on Linux.
 		const task = `Verbatim {{task}} ${"x".repeat(140_000)}`;
-		await hook("prompt-hook.ts", { prompt: `$actor-critic ${task}` });
+		const formulated = await hook("prompt-hook.ts", { prompt: `$actor-critic ${task}` });
+		assert.match(JSON.stringify(formulated), /Implement the requested change/);
+		assert.match(
+			JSON.stringify(formulated),
+			/original user request remains visible and authoritative/i,
+		);
+		assert.doesNotMatch(JSON.stringify(formulated), /Private formulation note/);
 		const first = await hook("stop-hook.ts", { last_assistant_message: "First pass." });
 		assert.equal(first["reason"], "Add the missing test.");
 		assert.match(first["systemMessage"] ?? "", /✗ shell .*probe\.txt.*\n\nA test is missing\.$/s);
@@ -138,11 +150,11 @@ wire_api = "responses"
 	}
 
 	const outputs = requests.map(({ input }) => input.findLast(({ output }) => output !== undefined));
-	assert.match(outputs[1]?.output ?? "", /Permission denied|Read-only file system/i);
-	assert.match(outputs[2]?.output ?? "", /approval policy is Never/i);
+	assert.match(outputs[2]?.output ?? "", /Permission denied|Read-only file system/i);
+	assert.match(outputs[3]?.output ?? "", /approval policy is Never/i);
 	assert.ok(JSON.stringify(requests[0]).includes("x".repeat(140_000)));
 	assert.ok(
-		JSON.stringify(requests[3]).includes("Add the missing test."),
+		JSON.stringify(requests[4]).includes("Add the missing test."),
 		"the thread was resumed",
 	);
 	assert.equal(existsSync(join(workspace, "probe.txt")), false);
