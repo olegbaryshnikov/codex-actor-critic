@@ -36,6 +36,8 @@ codex plugin add actor-critic@codex-actor-critic
 
 Start Codex, open `/hooks` and trust both hooks of Actor-Critic. Codex asks again after an update.
 
+The plugin is also distributed as [`codex-actor-critic`](https://www.npmjs.com/package/codex-actor-critic) on npm. It is a Codex plugin, not a standalone command; the Git-backed marketplace installation above remains supported.
+
 ## Use
 
 Start a task with `$actor-critic`:

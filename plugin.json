@@ -1,11 +1,12 @@
 {
 	"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
 	"name": "actor-critic",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"description": "Actor implementation plus a persistent, separate Codex Critic review loop.",
 	"extensions": {
 		"com.openai": {
 			"hooks": "./hooks/hooks.json"
 		}
-	}
+	},
+	"license": "MIT"
 }

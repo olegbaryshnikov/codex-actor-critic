@@ -1,7 +1,7 @@
 {
 	"name": "codex-actor-critic",
-	"version": "0.3.1",
-	"private": true,
+	"version": "0.3.2",
+	"private": false,
 	"type": "module",
 	"scripts": {
 		"test": "node --test \"test/*.spec.ts\"",
@@ -18,5 +18,36 @@
 	},
 	"engines": {
 		"node": ">=22.18"
+	},
+	"description": "Actor-Critic workflow plugin for Codex CLI with independent persistent review sessions.",
+	"license": "MIT",
+	"author": {
+		"name": "Oleg Baryshnikov"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/olegbaryshnikov/codex-actor-critic.git"
+	},
+	"homepage": "https://github.com/olegbaryshnikov/codex-actor-critic#readme",
+	"keywords": [
+		"codex",
+		"codex-plugin",
+		"actor-critic",
+		"review",
+		"workflow"
+	],
+	"files": [
+		".agents/plugins/marketplace.json",
+		"plugin.json",
+		"hooks/",
+		"src/",
+		"docs/",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
 	}
 }

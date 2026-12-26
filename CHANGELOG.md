@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.2]
+
+### Fixed
+
+- Enable public npm distribution instead of marking the package as private.
+- Declare the MIT license and include the license file in the package.
+- Add npm discovery metadata and an explicit allowlist for the distributed plugin files.
+- Align package, lockfile, plugin manifest and Critic client versions at `0.3.2`.
+
+The Actor–Critic workflow and dependencies are unchanged. Git-backed marketplace installation remains supported.
+
 ## [0.3.1]
 
 ### Fixed
