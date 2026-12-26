@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.3.1]
+
+### Fixed
+
+- Align package and lockfile versions with the published release (`0.3.1`).
+- Align the plugin manifest version so installers can recognize this release.
+- Report the matching plugin version when initializing the Critic client.
+
+This is a release-metadata correction; the Actor–Critic workflow is unchanged.
+
+## [0.3.0]
+
 ### Changed settings and commands
 
 Old settings are rejected with a hint to the new name. Commands use the names of the settings.

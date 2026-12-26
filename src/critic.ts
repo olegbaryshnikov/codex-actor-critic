@@ -137,7 +137,7 @@ export async function runCritic(request: CriticRequest): Promise<CriticResult> {
 	try {
 		await orFail(
 			server.call("initialize", {
-				clientInfo: { name: "actor-critic", version: "0.1.0" },
+				clientInfo: { name: "actor-critic", version: "0.3.1" },
 				capabilities: { experimentalApi: false },
 			}),
 		);
