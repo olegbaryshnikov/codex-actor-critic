@@ -6,6 +6,11 @@ A plugin for the Codex CLI. You describe a task and the **Actor**, your normal C
 on it. Then the **Critic**, a second thread that can only read the project, inspects the files, runs
 the checks and sends the Actor back to work until the task is really done.
 
+[![CI](https://github.com/olegbaryshnikov/codex-actor-critic/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/olegbaryshnikov/codex-actor-critic/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/codex-actor-critic)](https://www.npmjs.com/package/codex-actor-critic)
+[![npm downloads per month](https://img.shields.io/npm/dm/codex-actor-critic)](https://www.npmjs.com/package/codex-actor-critic)
+[![License: MIT](https://img.shields.io/npm/l/codex-actor-critic)](LICENSE)
+
 ![The user task appears first; the Russian-speaking Critic guides and verifies two English-speaking Actor stages](docs/demos/codex-actor-critic-live.gif)
 
 _Real run · `criticFirst: true` · Actor EN / Critic RU · `bilingual: true` · `show: "both"`. [Demo notes](docs/demos/README.md). Chronological replay, not native UI; waits removed and excerpts marked._
